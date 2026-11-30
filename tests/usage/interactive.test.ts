@@ -17,7 +17,9 @@ import {
   indexedColor,
   resetCapabilitiesCache,
   rgbColor,
+  visibleWidth,
   type Color,
+  type OverlayBounds,
 } from "@earendil-works/pi-tui";
 import { deadline } from "../helpers/async.js";
 import {
@@ -123,12 +125,11 @@ describe("usage InteractiveMode", { concurrency: false }, () => {
           terminal.resize(80, rows);
           repaint();
           const bounds = observer.getOverlayBounds();
-          assert.ok(bounds.height < rows - 2, "short dashboard leaves vertical room");
-          assert.equal(
-            bounds.row + bounds.height,
-            rows - 1,
-            "dashboard stays above its bottom margin",
-          );
+          assert.ok(bounds.row > 0, "short dashboard leaves vertical room");
+          assert.equal(bounds.row + bounds.height, rows, "dashboard reaches the bottom edge");
+          assert.equal(bounds.col, 0, "dashboard starts at the left edge");
+          assert.equal(bounds.width, 80, "dashboard spans the full terminal width");
+          assertPanelPadding(terminal.writes, ctx.ui.theme, bounds, "Usage  [all]");
         }
         terminal.resize(80, 24);
         repaint();
@@ -216,11 +217,12 @@ describe("usage InteractiveMode", { concurrency: false }, () => {
         terminal.resize(26, 6); // Four chrome rows leave no document row.
         assert.match(repaint(), /q close · resize/);
         const compactBounds = observer.getOverlayBounds();
-        assert.equal(
-          compactBounds.row + compactBounds.height,
-          5,
-          "resize hint stays bottom-anchored",
+        assert.deepEqual(
+          compactBounds,
+          { row: 2, col: 0, width: 26, height: 4 },
+          "padded resize hint stays full-width and bottom-anchored",
         );
+        assertPanelPadding(terminal.writes, ctx.ui.theme, compactBounds, "q close · resize");
         terminal.send("\x1b[1;5H"); // Hidden Ctrl+Home and view controls cannot move the document.
         terminal.send("j");
         terminal.resize(25, 7); // One column below the supported document width.
@@ -579,9 +581,32 @@ function assertThemedText(writes: string[], text: string, theme: Theme, fg: Them
   );
 }
 
-/** Fullscreen frames position each row with CUP. Regular frames separate rows with newlines. */
+/** Inspect the emitted perimeter starting one row above the panel's first content. */
+function assertPanelPadding(writes: string[], theme: Theme, bounds: OverlayBounds, text: string) {
+  const { width, height } = bounds;
+  const lines = rawLines(writes);
+  const first = lines.findIndex((line) => stripVTControlCharacters(line).includes(text));
+  assert.ok(first > 0, `rendered padding row above ${text}`);
+  const panel = lines.slice(first - 1, first - 1 + height);
+  assert.equal(panel.length, height, "all panel rows were rendered");
+  const { bg } = colorsAt(theme.style(" ", { bg: "toolPendingBg" }), " ");
+  assert.ok(bg, "theme supplies a panel background");
+  for (const [row, line] of panel.entries()) {
+    const cells = coloredCharacters(line);
+    assert.equal(
+      visibleWidth(cells.map((cell) => cell.text).join("")),
+      width,
+      `full panel width on row ${row + 1}`,
+    );
+    const padding = row === 0 || row === height - 1 ? cells : [cells[0], cells.at(-1)];
+    for (const cell of padding)
+      assert.deepEqual([cell?.text, cell?.bg], [" ", bg], `painted padding on row ${row + 1}`);
+  }
+}
+
+/** Fullscreen frames position each row with CUP. Regular frames separate rows with CRLF. */
 function rawLines(writes: string[]): string[] {
-  return writes.join("").split(/\n|\x1b\[\d+(?:;\d+)?H/);
+  return writes.join("").split(/\r?\n|\x1b\[\d+(?:;\d+)?H/);
 }
 
 function rawLine(writes: string[], text: string): string {

@@ -1624,7 +1624,7 @@ class UsageBreakdownComponent implements Component {
   private rangeIndex = 1;
   private measurement: MeasurementMode = "tokens";
   private view: BreakdownView = "model";
-  private renderWidth?: number;
+  private viewportWidth?: number;
   private cachedWidth?: number;
   private cachedLines?: string[];
   private scrollOffset = 0;
@@ -1666,7 +1666,7 @@ class UsageBreakdownComponent implements Component {
     }
 
     const width = Math.min(
-      this.renderWidth ?? this.tui.terminal.columns - 2,
+      this.viewportWidth ?? this.tui.terminal.columns - 2,
       this.tui.terminal.columns - 2,
     );
     if (width < 24 || this.tui.terminal.rows < 7) return;
@@ -1753,21 +1753,27 @@ class UsageBreakdownComponent implements Component {
   }
 
   render(width: number): string[] {
-    this.renderWidth = width;
-    const styleLine = (line: string) => {
-      const padding = " ".repeat(Math.max(0, width - visibleWidth(line)));
+    const height = this.tui.terminal.rows;
+    const innerWidth = Math.max(0, width - 2);
+    this.viewportWidth = innerWidth;
+    const viewport = this.renderViewport(innerWidth, Math.max(0, height - 2));
+    return ["", ...viewport, ""].slice(0, height).map((line) => {
+      const inset = width > 0 ? ` ${line}` : "";
+      const padding = " ".repeat(Math.max(0, width - visibleWidth(inset)));
       return (
-        this.theme.style(line, { fg: "text", bg: "toolPendingBg" }) +
+        this.theme.style(inset, { fg: "text", bg: "toolPendingBg" }) +
         this.theme.bg("toolPendingBg", padding)
       );
-    };
-    const height = Math.max(0, this.tui.terminal.rows - 2);
-    // Four chrome rows plus at least one document row. Margins are supplied by the overlay.
+    });
+  }
+
+  private renderViewport(width: number, height: number): string[] {
+    // Four chrome rows plus at least one document row.
     if (height < 5 || width < 24) {
       this.viewportHeight = 0;
       return ["q close · resize", "Usage needs 26×7"]
         .slice(0, height)
-        .map((line) => styleLine(truncateUsageLine(this.theme, line, width)));
+        .map((line) => truncateUsageLine(this.theme, line, width));
     }
     const document = this.renderDocument(width);
     const body = document.slice(2);
@@ -1793,7 +1799,7 @@ class UsageBreakdownComponent implements Component {
         ),
         width,
       ),
-    ].map(styleLine);
+    ];
   }
 
   private async close(): Promise<void> {
@@ -2191,7 +2197,7 @@ export default function usageBreakdownExtension(pi: ExtensionAPI) {
           ),
         {
           overlay: true,
-          overlayOptions: { anchor: "bottom-center", width: "100%", maxHeight: "100%", margin: 1 },
+          overlayOptions: { anchor: "bottom-center", width: "100%", maxHeight: "100%" },
         },
       );
     },
