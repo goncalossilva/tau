@@ -190,12 +190,11 @@ describe("session history tools", { concurrency: false }, () => {
       assert.ok(ranked.rows[0][1] < ranked.rows[1][1]);
       assert.deepEqual(await readFile(source), originalSource);
       const locations = await app!.call("history_sql", {
-        sql: `SELECT s.id, s.pi_id, s.project_id, p.checkout, p.branch
+        sql: `SELECT s.id, s.pi_id, s.project_id,
+            p.checkout = '${directory.replaceAll("'", "''")}' AS checkout_matches, p.branch
           FROM sessions AS s JOIN provenance AS p ON s.id = p.session_id`,
       });
-      assert.deepEqual(resultJson(locations).rows, [
-        [sessionId, sessionId, "squid-club", directory, null],
-      ]);
+      assert.deepEqual(resultJson(locations).rows, [[sessionId, sessionId, "squid-club", 1, null]]);
       assert.deepEqual(await readFile(database), before);
       await assert.rejects(stat(artifact), { code: "ENOENT" });
       assert.deepEqual(
