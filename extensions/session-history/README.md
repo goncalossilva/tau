@@ -12,7 +12,7 @@ The initial scan can delay startup on large profiles. Subsequent captures checkp
 
 Use `sessions.id` for lookups and `sessions.pi_id` for the native ID. Normally they match. An imported or copied file is a separate source: it may repeat earlier search hits and gets a distinct lookup ID on collision. Rewriting a file in place updates that source when its generation is identifiable. Replacing it with another inode is a separate source, even at the same path. A rename retains the lookup ID when the device, inode, birth time and header still identify the file. Without a usable birth time Tau conservatively keeps ambiguous moves and rewrites separate. Malformed lines are reported with byte offsets; they are not invented as entries.
 
-Pages have byte and row budgets. SQL can return a prefix and a continuation for a large cell; use a unique `ORDER BY` and fixed bounds to page changing data. The SQL reader uses a separate read-only connection with an authorization allowlist, timeout and memory limits. It fails closed without SQLite's authorizer (Node.js 24.10+). Ingestion and exact reads do not need the authorizer.
+Pages have byte and row budgets. SQL can return a prefix and a continuation for a large cell; use a unique `ORDER BY` and fixed bounds to page changing data. The reader runs in a separate process with a timeout and a V8 heap budget. It requests a SQLite heap limit, which depends on SQLite allocation accounting. Linux also applies a data-segment limit; on macOS, large queries can use native memory beyond those heap budgets. SQL uses a read-only connection and fails closed without SQLite's authorizer (Node.js 24.10+). Ingestion and exact reads do not need the authorizer.
 
 ## Storage and privacy
 

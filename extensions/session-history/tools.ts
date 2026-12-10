@@ -121,8 +121,10 @@ function runReader(database: string, request: object, signal?: AbortSignal): Pro
       "/bin/sh",
       [
         "-c",
-        // A bundled SQLite can disable allocation accounting, so cap native allocations too.
-        'ulimit -c 0 && ulimit -d 262144 && exec "$@"',
+        // Darwin rejects RLIMIT_DATA below the shell's existing virtual map size, before exec.
+        process.platform === "linux"
+          ? 'ulimit -c 0 && ulimit -d 262144 && exec "$@"'
+          : 'ulimit -c 0 && exec "$@"',
         "history-reader",
         process.execPath,
         "--jitless",
