@@ -273,6 +273,8 @@ function applyPayload(db, target) {
   try {
     incoming.prepare("SELECT cloudsync_payload_apply(?)").get(payload);
     const add = db.prepare("INSERT INTO delivered VALUES(?)");
+    // WITHOUT ROWID inserts leave Sync's 64-bit lastInsertRowid in run() metadata.
+    add.setReadBigInts(true);
     transaction(
       db,
       () => {

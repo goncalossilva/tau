@@ -77,6 +77,8 @@ export function prepareIngest(db, data, context, active) {
       const add = db.prepare(
         "INSERT INTO records(context,header,parent,seq,raw,ref) VALUES(?,?,?,?,?,?) ON CONFLICT(ref) DO NOTHING",
       );
+      // A conflict leaves the connection's previous 64-bit lastInsertRowid in run() metadata.
+      add.setReadBigInts(true);
       let added = 0;
       for (const fields of missing) {
         if (add.run(...fields).changes) added++;
