@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog 2.0.0](https://keepachangelog.com/en/2.
 
 ### Changed
 
+- **Breaking:** Replace `/memory` and dreaming with opt-in `/history`: search local Pi sessions and read exact records and branch links. Existing Memory files are not changed or imported.
 - Use GPT-6.2 Sol after GPT-6 Luna in Websearch's OpenAI and Codex fallback lists.
 
 ### Fixed

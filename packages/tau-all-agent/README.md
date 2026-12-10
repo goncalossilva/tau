@@ -2,7 +2,7 @@
 
 All-purpose agent for [Pi](https://pi.dev).
 
-Tau turns Pi's minimal core into an opinionated, polished agent setup with the full Tau feature set: coding workflows, web search, code review, sandboxing, local memory, usage reporting, Telegram access, Home Assistant operations, OpenSCAD modeling, and a curated skill set.
+Tau turns Pi's minimal core into an opinionated, polished agent setup with the full Tau feature set: coding workflows, web search, code review, sandboxing, local session history, usage reporting, Telegram access, Home Assistant operations, OpenSCAD modeling, and a curated skill set.
 
 ## Install
 
@@ -20,6 +20,8 @@ pi install -l npm:tau-all-agent
 
 ## Extensions
 
+See [Session history](https://github.com/goncalossilva/tau/blob/main/extensions/history/README.md) for capture, literal search, local replication and privacy limits.
+
 | Extension           | Command              | Description                                                                                                               |
 | ------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | `answer`            | `/answer`            | Extract and interactively answer agent questions.                                                                         |
@@ -32,7 +34,7 @@ pi install -l npm:tau-all-agent
 | `insights`          | `/insights`          | Analyze Pi sessions and suggest reusable instructions, templates, skills, and extensions.                                 |
 | `stash`             | `alt+x`              | Stash the current message draft, send one message, then restore it.                                                       |
 | `loop`              | `/loop`              | Repeat a prompt until the agent signals success.                                                                          |
-| `memory`            | `/memory`            | Opt-in project-local memory for learning and continuity across sessions.                                                  |
+| `history`           | `/history`           | Search recorded Pi sessions locally and recover exact evidence and branch context.                                        |
 | `notify`            | —                    | Terminal notification when the agent is waiting for input.                                                                |
 | `fast`              | `/fast`              | Toggle fast processing for compatible models.                                                                             |
 | `openai-verbosity`  | `/verbosity`         | Set verbosity for supported GPT models.                                                                                   |
