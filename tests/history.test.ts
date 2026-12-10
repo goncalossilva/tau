@@ -28,6 +28,7 @@ import {
 import { scriptedProvider } from "./helpers/provider.js";
 
 const native = process.env.TAU_HISTORY_TEST_ASSETS;
+let replicaStarted: number | undefined;
 const needsAssets = {
   skip: native
     ? false
@@ -84,7 +85,12 @@ describe("history", () => {
   test(
     "offline worktree replicas exchange original tool evidence and divergent branch links with repeat delivery",
     { ...needsAssets, timeout: 60_000 },
-    async () => {
+    async (t) => {
+      replicaStarted = performance.now();
+      t.after(() => {
+        replicaStarted = undefined;
+      });
+      phase("prepare Git and Pi fixtures");
       const git = (...args: string[]) =>
         execFileSync("git", ["-C", cwd, ...args], { stdio: "pipe" });
       git("init", "-q", "-b", "main");
@@ -207,7 +213,9 @@ describe("history", () => {
       );
       assert.equal((await third.read(ref)).raw, records[3]);
       const changed = path.join(dir, "edited.payload");
+      phase("start native edit and payload encode");
       await exportEditedNote(forwarded, ref, changed);
+      phase("end native edit and payload encode");
       assert.match(
         await third.command(`apply ${changed}`, true),
         /Conflicting or unrecognized immutable Memory record/,
@@ -425,6 +433,13 @@ type Page = {
   nextOffset: number | null;
 };
 
+// Flush phase markers before entering a native operation; timeout reports alone
+// cannot distinguish slow progress from a single blocked macOS worker.
+function phase(name: string) {
+  if (replicaStarted !== undefined)
+    console.info(`[replica +${Math.round(performance.now() - replicaStarted)}ms] ${name}`);
+}
+
 /** Dispatch commands through Pi and call the session's active tools with the real extension context. */
 async function openApp(
   cwd: string,
@@ -482,7 +497,9 @@ async function openApp(
     async function tool(name: string, args: Record<string, unknown>) {
       const active = session.agent.state.tools.find((candidate) => candidate.name === name);
       assert.ok(active);
+      phase(`start ${path.basename(profile)} ${name}`);
       const result = await active.execute("test-call", args);
+      phase(`end ${path.basename(profile)} ${name}`);
       return result.content.map((c) => (c.type === "text" ? c.text : "")).join("");
     }
     return {
@@ -491,7 +508,10 @@ async function openApp(
       notices,
       async command(args: string, expectError = false) {
         const n = notices.length;
+        const step = `${path.basename(profile)} /history ${args.split(" ", 1)[0]}`;
+        phase(`start ${step}`);
         await session.prompt(`/history ${args}`, { source: "interactive" });
+        phase(`end ${step}`);
         assert.deepEqual(failures, []);
         assert.equal(notices.length, n + 1);
         const notice = notices[n];
