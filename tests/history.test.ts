@@ -84,7 +84,8 @@ describe("history", () => {
 
   test(
     "offline worktree replicas exchange original tool evidence and divergent branch links with repeat delivery",
-    { ...needsAssets, timeout: 60_000 },
+    // Allow headroom on macOS for native model initialization and replica reindexing.
+    { ...needsAssets, timeout: process.platform === "darwin" ? 120_000 : 60_000 },
     async (t) => {
       replicaStarted = performance.now();
       t.after(() => {
