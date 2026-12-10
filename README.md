@@ -45,7 +45,7 @@ Check out [goncalossilva/.agents](https://github.com/goncalossilva/.agents) for 
 | `insights`                                    | `/insights`          |   ✓    |  ✓  | Analyze Pi sessions and suggest reusable instructions, templates, skills, and extensions.                                 |
 | `stash`                                       | `alt+x`              |   ✓    |  ✓  | Stash the current message draft, send one message, then restore it.                                                       |
 | `loop`                                        | `/loop`              |   ✓    |  ✓  | Repeat a prompt until the agent signals success.                                                                          |
-| `memory`                                      | `/memory`            |   ✓    |  ✓  | Opt-in project-local memory for learning and continuity across sessions.                                                  |
+| [`history`](extensions/history/README.md)     | `/history`           |   ✓    |  ✓  | Search recorded Pi sessions locally and recover exact evidence and branch context.                                        |
 | `notify`                                      | —                    |   ✓    |  ✓  | Terminal notification when the agent is waiting for input.                                                                |
 | `fast`                                        | `/fast`              |   ✓    |  ✓  | Toggle fast processing for compatible models.                                                                             |
 | `openai-verbosity`                            | `/verbosity`         |   ✓    |  ✓  | Set verbosity for supported GPT models.                                                                                   |
@@ -99,7 +99,7 @@ The source package manifests reference local resources so `pi -e ./packages/...`
 
 Run `npm test` for all extension tests or `npm test -- <extension>` for one extension. Node test options can follow the extension name, for example `npm test -- <extension> --test-name-pattern=reload`. Tests compile into disposable build output and run with isolated home/config directories and no inherited credentials. See [AGENTS.md](AGENTS.md) for extension development and testing guidelines.
 
-CI runs formatting, linting, compilation, extension tests, and package checks on macOS and Linux for pull requests and pushes to `main`.
+CI runs formatting, linting, compilation, extension tests, and package checks on macOS and Linux for pull requests and pushes to `main`. To include the native History workflows offline, first run `sh extensions/history/setup.sh /absolute/new/assets`, then set `TAU_HISTORY_TEST_ASSETS` to that directory when running the tests. Separate native History jobs verify the pinned public fixtures on both platforms; unrelated checks do not depend on the downloads. The tag-publish check also exercises native History.
 
 ## Publishing
 

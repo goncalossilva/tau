@@ -53,7 +53,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Prepare pinned History fixtures
+        run: sh extensions/history/setup.sh "$RUNNER_TEMP/history-assets"
+
       - name: Check
+        env:
+          TAU_HISTORY_TEST_ASSETS: ${{ runner.temp }}/history-assets
         run: npm run check
 
       - name: Publish packages
