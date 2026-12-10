@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog 2.0.0](https://keepachangelog.com/en/2.
 ### Added
 
 - Preserve monotonic per-lane Review timings and terminal execution identities in native sessions and exports, including failed and cancelled lanes.
+- Automatically archive Pi sessions locally across projects and page through exact records and branches. Read-only SQL and full-text search require Node.js 24.10 or later; ingestion and exact reads also work on earlier Node.js 24 releases. Past conversations are not automatically added to prompts.
 
 ### Changed
 
@@ -18,6 +19,10 @@ The format is based on [Keep a Changelog 2.0.0](https://keepachangelog.com/en/2.
 
 - Paint the `/usage` dialog’s padding so the transcript no longer shows through at its edges.
 - Rank Oracle releases numerically within capability tiers, including GPT-6.2 Astra/Sol, Claude Fable 5.2, and Gemini 4 Carbon/Neon/Argon. Exclude unknown model series.
+
+### Removed
+
+- **Breaking:** `/memory` and its project-memory tools are no longer available. Existing `.agents/memory/` files are left untouched and are not imported.
 
 ## [0.4.3] - 2026-11-16
 

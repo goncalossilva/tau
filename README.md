@@ -2,7 +2,7 @@
 
 Tau is a batteries-included distribution for [Pi](https://pi.dev), a brilliant coding agent by @badlogic that's barebones yet highly (and elegantly) extensible by design.
 
-It takes Pi's minimal core and turns it into an opinionated, complete, polished experience, adding `websearch` and `subagent` tools to complement the default built-in tools, plus several useful skills and tasteful extensions, split into purpose-driven packages:
+It takes Pi's minimal core and turns it into an opinionated, complete, polished experience, adding tools for web search, background agents, and session history to complement Pi's built-in tools, plus several useful skills and tasteful extensions, split into purpose-driven packages:
 
 | Package            | Purpose         |
 | ------------------ | --------------- |
@@ -45,12 +45,12 @@ Check out [goncalossilva/.agents](https://github.com/goncalossilva/.agents) for 
 | `insights`                                    | `/insights`          |   ✓    |  ✓  | Analyze Pi sessions and suggest reusable instructions, templates, skills, and extensions.                                 |
 | `stash`                                       | `alt+x`              |   ✓    |  ✓  | Stash the current message draft, send one message, then restore it.                                                       |
 | `loop`                                        | `/loop`              |   ✓    |  ✓  | Repeat a prompt until the agent signals success.                                                                          |
-| `memory`                                      | `/memory`            |   ✓    |  ✓  | Opt-in project-local memory for learning and continuity across sessions.                                                  |
 | `notify`                                      | —                    |   ✓    |  ✓  | Terminal notification when the agent is waiting for input.                                                                |
 | `fast`                                        | `/fast`              |   ✓    |  ✓  | Toggle fast processing for compatible models.                                                                             |
 | `openai-verbosity`                            | `/verbosity`         |   ✓    |  ✓  | Set verbosity for supported GPT models.                                                                                   |
 | [`review`](extensions/review/README.md)       | `/review`, `/triage` |   ✓    |  ✓  | Multi-focus review and PR feedback triage for PRs, branches, commits, and local changes, with integrated follow-up fixes. |
 | [`sandbox`](extensions/sandbox/README.md)     | `/sandbox`           |   ✓    |  ✓  | OS-level sandboxing with runtime overrides and opt-in classifier approval.                                                |
+| `session-history`                             | —                    |   ✓    |  ✓  | Archive and read exact Pi session records and branches; run read-only SQL on Node.js 24.10 or later.                      |
 | `subagent`                                    | —                    |   ✓    |  ✓  | Delegate work to background Pi agents, with configurable model and thinking recommendations.                              |
 | `tool-display-mode`                           | `ctrl+o`             |   ✓    |  ✓  | Cycle tool output modes and combine background activity in the composer.                                                  |
 | [`usage`](extensions/usage/README.md)         | `/usage`             |   ✓    |  ✓  | Historical provider usage breakdown with all-provider history and live quota snapshots.                                   |
@@ -63,6 +63,16 @@ Tool Display Mode applies to `read`, `bash`, `grep`, `find`, and `ls`, including
 While Review or Subagent work is active, **Esc** asks **“Cancel all ongoing work?”**. **Enter** confirms cancellation. **Esc** again or **No** keeps the work running. One confirmation covers both extensions and the parent agent. Session cleanup remains unconditional.
 
 After confirmed cancellation, Review retains queued text and images for your next message instead of restarting the agent automatically.
+
+### Session history
+
+Tau automatically archives existing and ongoing Pi session files. By default, projects share `history/sessions.sqlite` under Pi's agent directory. Pi still owns the original session files.
+
+Ask the agent to look up past work. `history_sql` runs read-only SQL and can query the local FTS5 index (`search(text, session_id, seq)`). It requires Node.js 24.10 or later and rejects queries on earlier releases. Ingestion and paginated reads with `history_read` and `history_branch` work on all supported Node.js versions (24 or later).
+
+To use a separate archive or override the project identity, set `database` or `projectId` in a trusted project's `.pi/session-history.json`. Both keys are optional. The shared root needs saved Pi trust or an explicit `--history-trust-root /absolute/shared/root` for this run, in addition to active project trust. `database` is a SQLite file path; a relative path is resolved from the shared main checkout in Git or the project directory outside Git. Git worktrees share the archive location and project identity. By default, Tau derives the identity from a credential-free Git remote when possible and uses a local identity otherwise.
+
+The archive does not sync or automatically add past conversations to prompts. When the agent queries the archive, the retrieved content enters the current conversation and can be sent to its model provider. Tau leaves old `.agents/memory/` files untouched and does not import them. See the [session history guide](extensions/session-history/README.md) for query examples and storage boundaries.
 
 ## Skills
 
@@ -119,6 +129,7 @@ Some extensions and skills were inspired by prior work from other agent setups a
 - @mitsuhiko for `answer`, `btw`, `loop`, `openscad`, `sentry`, `update-changelog`, and `web-design`
 - @badlogic for `sandbox` and `browser-tools`
 - @mjakl for `stash`
+- [Gordon Brander's pi-archive](https://github.com/gordonbrander/pi-archive) for `session-history`
 
 ## License
 
