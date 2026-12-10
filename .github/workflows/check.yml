@@ -59,3 +59,32 @@ jobs:
 
       - name: Check compilation, tests, and packages
         run: npm run check
+
+  history:
+    name: Native History (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            extensions/history/setup.sh
+      - run: npm ci
+      - name: Verify native History fixtures
+        run: |
+          export TAU_HISTORY_DOWNLOAD_CACHE="$(npm config get cache)/tau-history-downloads"
+          sh extensions/history/setup.sh "$RUNNER_TEMP/history-assets"
+      - name: Test native History
+        env:
+          TAU_HISTORY_TEST_ASSETS: ${{ runner.temp }}/history-assets
+        run: npm test -- history

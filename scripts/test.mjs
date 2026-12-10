@@ -96,6 +96,10 @@ async function createTestEnvironment(directory) {
     XDG_CACHE_HOME: path.join(home, ".cache"),
     XDG_DATA_HOME: path.join(home, ".local", "share"),
     PI_CODING_AGENT_DIR: agentDir,
+    // Only the explicit public native/model fixtures, never the caller's archive or Pi config.
+    ...(process.env.TAU_HISTORY_TEST_ASSETS && {
+      TAU_HISTORY_TEST_ASSETS: path.resolve(process.env.TAU_HISTORY_TEST_ASSETS),
+    }),
     PI_OFFLINE: "1",
     PI_SKIP_VERSION_CHECK: "1",
     PI_TELEMETRY: "0",
