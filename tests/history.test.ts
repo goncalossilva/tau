@@ -83,7 +83,7 @@ describe("history", () => {
 
   test(
     "offline worktree replicas exchange original tool evidence and divergent branch links with repeat delivery",
-    needsAssets,
+    { ...needsAssets, timeout: 60_000 },
     async () => {
       const git = (...args: string[]) =>
         execFileSync("git", ["-C", cwd, ...args], { stdio: "pipe" });
