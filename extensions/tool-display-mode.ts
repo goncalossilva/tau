@@ -602,6 +602,10 @@ class ToolDisplayEditor implements EditorComponent, Focusable {
     this.base.setAutocompleteProvider?.(provider);
   }
 
+  isShowingAutocomplete(): boolean {
+    return this.customBase.isShowingAutocomplete?.() ?? false;
+  }
+
   setPaddingX(padding: number): void {
     this.base.setPaddingX?.(padding);
   }

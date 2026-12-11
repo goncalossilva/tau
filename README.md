@@ -60,7 +60,9 @@ Check out [goncalossilva/.agents](https://github.com/goncalossilva/.agents) for 
 
 Tool Display Mode applies to `read`, `bash`, `grep`, `find`, and `ls`, including extension-provided replacements. It changes rendering only. Execution and approval requirements are unchanged.
 
-While Review or Subagent work is active, **Esc** asks **“Cancel all ongoing work?”**. **Enter** confirms cancellation. **Esc** again or **No** keeps the work running. One confirmation covers both extensions and the parent agent. Session cleanup remains unconditional.
+Open `/loop` to choose a preset. While a loop is active, choose **Stop looping** from the same menu to let current and queued work finish without starting another iteration. When the loop widget shows the interrupt key (**Esc** by default), pressing it and confirming **“Break active loop?”** does the same thing.
+
+While Review or Subagent work is active, **Esc** retains its separate **“Cancel all ongoing work?”** prompt. **Enter** confirms cancellation. **Esc** again or **No** keeps the work running. One confirmation covers both extensions and the parent agent. Session cleanup remains unconditional. To stop only the loop in that case, use the `/loop` menu.
 
 After confirmed cancellation, Review retains queued text and images for your next message instead of restarting the agent automatically.
 

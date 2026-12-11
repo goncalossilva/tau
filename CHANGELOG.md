@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog 2.0.0](https://keepachangelog.com/en/2.
 
 ### Changed
 
+- Stop an active loop from the `/loop` menu or with the displayed interrupt key without cancelling current or queued work.
 - Pi’s automatic terminal resume does not restore `--sandbox-config` or `TAU_TELEGRAM_DISABLE=1`. If you rely on either, [disable automatic resume for that invocation](extensions/sandbox/README.md).
 - Use GPT-6.2 Sol after GPT-6 Luna in Websearch's OpenAI and Codex fallback lists.
 

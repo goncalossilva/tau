@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { Type } from "typebox";
-import childProcess from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
@@ -25,7 +24,9 @@ import {
   createAgentSession,
   createAgentSessionRuntime,
   defineTool,
+  getAgentDir,
   initTheme,
+  InteractiveMode,
   SessionManager,
   type AgentSession,
   type CustomEntry,
@@ -33,8 +34,27 @@ import {
   type ExtensionFactory,
   type ExtensionUIContext,
 } from "@earendil-works/pi-coding-agent";
+import {
+  getKeybindings,
+  ProcessTerminal,
+  setKeybindings,
+  TuiMainScreen,
+  type Component,
+} from "@earendil-works/pi-tui";
 import loop from "../extensions/loop.js";
-import { assistantMessage, createPiResources, fixtureModel, uiBoundary } from "./helpers/pi.js";
+import toolDisplayMode from "../extensions/tool-display-mode.js";
+import {
+  captureTerminal,
+  observeInteractive,
+  rejectInteractiveExternalWork,
+} from "./helpers/interactive.js";
+import {
+  assistantMessage,
+  createPiResources,
+  fixtureModel,
+  isolatePiHome,
+  uiBoundary,
+} from "./helpers/pi.js";
 
 const mainModel = { ...fixtureModel, provider: "openai-loop-fixture", reasoning: true };
 const summaryModel = { ...mainModel, id: "gpt-6-luna" };
@@ -58,27 +78,12 @@ describe("loop", { concurrency: false }, () => {
   let history: SessionManager;
   let rootEntry: string;
   let app: Awaited<ReturnType<typeof openLoop>> | undefined;
+  let interactiveHome: Awaited<ReturnType<typeof isolatePiHome>> | undefined;
   let failures: unknown[];
 
   beforeEach(async () => {
     failures = [];
-    const rejectExternalWork = () => {
-      const error = new Error("Unexpected network request or subprocess in loop workflow");
-      failures.push(error);
-      throw error;
-    };
-    mock.method(globalThis, "fetch", rejectExternalWork);
-    for (const method of [
-      "spawn",
-      "spawnSync",
-      "exec",
-      "execSync",
-      "execFile",
-      "execFileSync",
-      "fork",
-    ] as const)
-      mock.method(childProcess, method, rejectExternalWork);
-    syncBuiltinESMExports();
+    rejectInteractiveExternalWork(failures);
 
     directory = await mkdtemp(path.join(os.tmpdir(), "tau-loop-"));
     const cwd = path.join(directory, "work");
@@ -97,8 +102,13 @@ describe("loop", { concurrency: false }, () => {
       app = undefined;
       mock.restoreAll();
       syncBuiltinESMExports();
-      if (directory) await rm(directory, { recursive: true, force: true });
-      directory = undefined;
+      try {
+        await interactiveHome?.dispose();
+      } finally {
+        interactiveHome = undefined;
+        if (directory) await rm(directory, { recursive: true, force: true });
+        directory = undefined;
+      }
     }
   });
 
@@ -323,6 +333,7 @@ describe("loop", { concurrency: false }, () => {
     app = await openLoop(directory!, history, failures, [], {
       select: async (_title, options) => {
         assert.ok(options.includes("Until custom condition"));
+        assert.ok(!options.some((option) => option.startsWith("Stop ")));
         return ++selections === 1 ? undefined : "Until custom condition";
       },
       editor: async () => {
@@ -341,6 +352,53 @@ describe("loop", { concurrency: false }, () => {
     assert.equal(app.summaryRequests.length, 0);
   });
 
+  test("the /loop menu disarms a loop without disturbing current or queued work", async () => {
+    const current = heldReply();
+    const condition = "the lighthouse shines twice";
+    app = await openLoop(directory!, history, failures, [current, assistantMessage("Log saved.")], {
+      editor: async () => condition,
+      select: async (_title, options) => {
+        const choice = options.find((option) => option.startsWith("Stop "));
+        assert.ok(choice);
+        return choice;
+      },
+    });
+    const { session } = app;
+    const complete = session.extensionRunner.getCommand("loop")?.getArgumentCompletions;
+    assert.ok(complete);
+    const run = session.prompt("Light the beacon.");
+    try {
+      await ready(current.started);
+      await session.prompt("/loop custom", { streamingBehavior: "steer" });
+      assert.equal(lastState(history).condition, condition);
+      assert.deepEqual((await complete(""))?.map(({ value }) => value.trim()).sort(), [
+        "custom",
+        "self",
+        "tests",
+      ]);
+      assert.equal(await complete("custom lighthouse"), null);
+      const queued = "Save the keeper’s log.";
+      await session.followUp(queued);
+      await session.prompt("/loop", { streamingBehavior: "steer" });
+      assert.deepEqual(lastState(history), { active: false });
+      assert.deepEqual(session.getFollowUpMessages(), [queued]);
+      assert.equal(current.signal?.aborted, false);
+      await settlesWith(session, "Log saved.", () =>
+        current.finish(assistantMessage("Beacon lit.")),
+      );
+      assert.equal(messageText(app.requests[1].context.messages.at(-1)!), queued);
+      assert.equal(
+        loopMessages(history).length,
+        0,
+        "stopping before the first iteration never sends the loop prompt",
+      );
+      assert.equal(app.requests.length, 2);
+    } finally {
+      current.finish(assistantMessage("Beacon lit."));
+      await run;
+    }
+  });
+
   test("stops after an agent error rather than spending another loop turn", async () => {
     app = await openLoop(directory!, history, failures, [failureReply]);
     await settlesWith(app.session, { stopReason: "error" }, () =>
@@ -355,6 +413,107 @@ describe("loop", { concurrency: false }, () => {
     assert.equal(app.notifications.at(-1)?.type, "error");
     assert.match(app.notifications.at(-1)?.message ?? "", /loop.*error/i);
     assert.deepEqual(lastState(SessionManager.open(history.getSessionFile()!)), { active: false });
+  });
+
+  test("configured TUI interrupt confirms before touching the run or its queue", async () => {
+    interactiveHome = await isolatePiHome();
+    await mkdir(getAgentDir(), { recursive: true });
+    await writeFile(
+      path.join(getAgentDir(), "keybindings.json"),
+      JSON.stringify({ "app.interrupt": "ctrl+k", "tui.select.cancel": ["ctrl+k", "escape"] }),
+    );
+    const terminal = captureTerminal(100, 30);
+    const observer = observeInteractive();
+    const first = heldReply();
+    const second = heldReply();
+    const queued = "Log the café's release time before closing. 🐙";
+    const final = "Release time recorded.";
+    app = await openLoop(
+      directory!,
+      history,
+      failures,
+      [first, second, assistantMessage(final)],
+      {},
+      undefined,
+      undefined,
+      { extensions: [toolDisplayMode, observer.extension], tools: [], interactive: true },
+    );
+    const { session, requests } = app;
+    const { tui } = observer.get();
+    const frame = () => terminal.repaint(tui);
+    const title = "Break active loop?";
+    const dialog = /Break active loop\?/;
+    const interrupt = async () => {
+      terminal.writes.length = 0;
+      terminal.send("\x0b"); // Ctrl+K, not Escape.
+      await terminal.waitForText(title);
+    };
+
+    await session.prompt("/loop tests", { source: "interactive" });
+    await ready(first.started);
+    for (const key of "/loop ") terminal.send(key);
+    await terminal.waitForText("custom");
+    terminal.send("\x0b"); // Autocomplete owns its cancel key, even with Tool Display Mode installed.
+    assert.doesNotMatch(frame(), /Break active loop\?|\bcustom\b/);
+    assert.equal(observer.get().ctx.ui.getEditorText(), "/loop ");
+    await interrupt();
+    assert.equal(first.signal?.aborted, false, "the confirmation opens before interruption");
+    assert.equal(session.isStreaming, true);
+
+    await settlesWith(session, "First verification finished.", () =>
+      first.finish(assistantMessage("First verification finished.")),
+    );
+    assert.equal(requests.length, 1, "settlement does not repeat while the dialog is open");
+    assert.equal(lastState(history).active, true);
+    const waiting = frame();
+    assert.match(waiting, dialog, "the dialog stays open when the request finishes");
+    assert.match(
+      waiting,
+      /\(turn 1\).{0,35}ctrl\+k stop/i,
+      "loop status advertises the configured key",
+    );
+
+    terminal.send("\x1b[B");
+    assert.match(frame(), /→ No/);
+    terminal.send("\r");
+    await ready(second.started);
+    const repeating = frame();
+    assert.doesNotMatch(repeating, dialog);
+    assert.match(repeating, /Loop active[^\n]*\(turn 2\)/);
+
+    await session.followUp(queued);
+    await interrupt();
+    assert.equal(second.signal?.aborted, false);
+    assert.deepEqual(
+      session.getFollowUpMessages(),
+      [queued],
+      "opening leaves the follow-up queued",
+    );
+    assert.match(frame(), /→ Yes/);
+    terminal.send("\r");
+    await terminal.waitForText("Loop ended");
+    assert.doesNotMatch(frame(), /Break active loop\?|Loop active[^\n]*\(turn/);
+    assert.equal(second.signal?.aborted, false, "Yes disarms the loop, not the current request");
+    assert.equal(session.isStreaming, true);
+    assert.deepEqual(session.getFollowUpMessages(), [queued]);
+
+    await settlesWith(session, final, () =>
+      second.finish(assistantMessage("Current verification finished.")),
+    );
+    assert.equal(requests.length, 3, "both iterations and the queued follow-up, with no repeat");
+    const followUpContext = requests[2].context.messages;
+    assert.equal(messageText(followUpContext.at(-1)!), queued);
+    assert.ok(
+      followUpContext.some(
+        (message) =>
+          message.role === "assistant" && messageText(message) === "Current verification finished.",
+      ),
+      "the active request completes before the queued follow-up",
+    );
+    assert.equal(session.pendingMessageCount, 0);
+    const reopened = SessionManager.open(history.getSessionFile()!);
+    assert.equal(loopMessages(reopened).length, 2);
+    assert.deepEqual(lastState(reopened), { active: false });
   });
 
   test("honors both answers to breaking an aborted loop without losing its iteration count", async () => {
@@ -1098,7 +1257,8 @@ function saveLoopForCompaction(history: SessionManager) {
 }
 
 /**
- * Real command dispatch, queues, tools and durable session; only model generation, auth and UI output are adapted.
+ * Real command dispatch, queues, tools and durable session, with scripted models and auth.
+ * Most tests use the dialog/widget boundary; physical key tests mount the actual TUI.
  * Scripts reject extra requests. Teardown completes every held provider stream before removing its session.
  */
 async function openLoop(
@@ -1116,6 +1276,7 @@ async function openLoop(
     tools: string[];
     defaultTools?: boolean;
     headless?: boolean;
+    interactive?: boolean;
   } = { extensions: [], tools: [] },
 ) {
   const requests: ModelRequest[] = [];
@@ -1185,6 +1346,10 @@ async function openLoop(
     },
   );
   const session = runtime.session;
+  const previousKeybindings = fixture.interactive ? getKeybindings() : undefined;
+  let mode: InteractiveMode | undefined;
+  let unsubscribeErrors: (() => void) | undefined;
+  let widget: string[] | (Component & { dispose?(): void }) | undefined;
   let disposed = false;
   const shutdown = async () => {
     if (disposed) return;
@@ -1198,41 +1363,63 @@ async function openLoop(
       await session.abort();
       await runtime.services.settingsManager.flush();
     } finally {
-      await runtime.dispose();
-      await nextCheckPhase();
+      try {
+        await runtime.dispose();
+        await nextCheckPhase();
+      } finally {
+        mode?.stop();
+        unsubscribeErrors?.();
+        if (previousKeybindings) setKeybindings(previousKeybindings);
+        if (widget && !Array.isArray(widget)) widget.dispose?.();
+      }
     }
   };
   try {
-    initTheme("dark", false);
-    let widget = "";
     const notifications: { message: string; type: string | undefined }[] = [];
-    await session.bindExtensions({
-      mode: fixture.headless ? "json" : "tui",
-      ...(fixture.headless
-        ? {}
-        : {
-            uiContext: uiBoundary(
-              {
-                theme: session.extensionRunner.getUIContext().theme,
-                setWidget: (_key, content) => {
-                  assert.ok(content === undefined || Array.isArray(content));
-                  widget = (content ?? []).map(stripVTControlCharacters).join("\n");
+    if (fixture.interactive) {
+      const settings = runtime.services.settingsManager;
+      settings.setTheme("dark");
+      settings.setQuietStartup(true);
+      settings.setShowTerminalProgress(false);
+      unsubscribeErrors = session.extensionRunner.onError((error) => failures.push(error));
+      mode = new InteractiveMode(runtime, { initialThemeSetting: "dark" });
+      await mode.init();
+    } else {
+      initTheme("dark", false);
+      const theme = session.extensionRunner.getUIContext().theme;
+      const tui = new TuiMainScreen(new ProcessTerminal());
+      await session.bindExtensions({
+        mode: fixture.headless ? "json" : "tui",
+        ...(fixture.headless
+          ? {}
+          : {
+              uiContext: uiBoundary(
+                {
+                  theme,
+                  onTerminalInput: (handler) => tui.addInputListener(handler),
+                  setWidget: (_key, content) => {
+                    if (widget && !Array.isArray(widget)) widget.dispose?.();
+                    widget = typeof content === "function" ? content(tui, theme) : content;
+                  },
+                  notify: (message, type) => notifications.push({ message, type }),
+                  ...dialogs,
                 },
-                notify: (message, type) => notifications.push({ message, type }),
-                ...dialogs,
-              },
-              failures,
-            ),
-          }),
-      onError: (error) => failures.push(error),
-    });
+                failures,
+              ),
+            }),
+        onError: (error) => failures.push(error),
+      });
+    }
     return {
       runtime,
       session,
       requests,
       summaryRequests,
       notifications,
-      widget: () => widget,
+      widget: () =>
+        (Array.isArray(widget) ? widget : (widget?.render(120) ?? []))
+          .map(stripVTControlCharacters)
+          .join("\n"),
       dispose: shutdown,
     };
   } catch (error) {

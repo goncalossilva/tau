@@ -2,8 +2,8 @@
  * Loop Extension
  *
  * Provides a /loop command that starts a follow-up loop with a breakout condition.
- * The loop keeps sending a prompt on turn end until the agent calls the
- * signal_loop_success tool.
+ * Repeat after the current run settles, until the user stops the loop or the
+ * agent calls signal_loop_success.
  */
 
 import { setImmediate as nextCheckPhase } from "node:timers/promises";
@@ -12,15 +12,25 @@ import type { Api, Model, UserMessage } from "@earendil-works/pi-ai";
 import {
   compact,
   defineTool,
+  keyText,
   type ExtensionAPI,
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import {
+  getKeybindings,
+  isKeyRelease,
+  Text,
+  type Component,
+  type TUI,
+  type TuiMainScreen,
+} from "@earendil-works/pi-tui";
 
 const LOOP_PRESETS = [
   { value: "tests", label: "Until tests pass" },
   { value: "custom", label: "Until custom condition" },
   { value: "self", label: "Self driven (agent decides)" },
 ] as const;
+const STOP_LABEL = "Stop looping (keep current work running)";
 
 const LOOP_STATE_ENTRY = "loop-state";
 const OPENAI_FAST_MODEL_ID = "gpt-6-luna";
@@ -34,7 +44,7 @@ Form should be "breaks when ...", "loops until ...", "stops on ...", "runs until
 Use the best form that makes sense for the loop condition.
 `;
 
-type LoopMode = "tests" | "custom" | "self";
+type LoopMode = (typeof LOOP_PRESETS)[number]["value"];
 
 type LoopStateData = {
   active: boolean;
@@ -45,9 +55,11 @@ type LoopStateData = {
   loopCount?: number;
 };
 
-type AbortConfirmation = {
+type BreakConfirmation = {
   controller: AbortController;
   done: Promise<void>;
+  editor?: Component;
+  repeatOnDecline: boolean;
 };
 
 type ModelFamily = "openai" | "anthropic";
@@ -182,19 +194,6 @@ function getCompactionInstructions(mode: LoopMode, condition?: string): string {
   return `Loop active. Breakout condition: ${conditionText}. Preserve this loop state and breakout condition in the summary.`;
 }
 
-function updateStatus(ctx: ExtensionContext, state: LoopStateData): void {
-  if (!ctx.hasUI) return;
-  if (!state.active || !state.mode) {
-    ctx.ui.setWidget("loop", undefined);
-    return;
-  }
-  const loopCount = state.loopCount ?? 0;
-  const turnText = `(turn ${loopCount})`;
-  const summary = state.summary?.trim();
-  const text = summary ? `Loop active: ${summary} ${turnText}` : `Loop active ${turnText}`;
-  ctx.ui.setWidget("loop", [ctx.ui.theme.fg("accent", text)]);
-}
-
 function loadState(ctx: ExtensionContext): LoopStateData {
   const entries = ctx.sessionManager.getBranch();
   for (let i = entries.length - 1; i >= 0; i--) {
@@ -213,7 +212,70 @@ export default function loopExtension(pi: ExtensionAPI): void {
   let pendingLoopPrompt: ReturnType<typeof setImmediate> | undefined;
   let pendingLoopDispatch: Promise<void> | undefined;
   let pendingSummary: { controller: AbortController; done: Promise<void> } | undefined;
-  let pendingAbortConfirmation: AbortConfirmation | undefined;
+  let pendingConfirmation: BreakConfirmation | undefined;
+  let uiPromptActive = false;
+
+  function updateStatus(ctx: ExtensionContext, state: LoopStateData): void {
+    if (!ctx.hasUI) return;
+    if (!state.active || !state.mode) {
+      ctx.ui.setWidget("loop", undefined);
+      return;
+    }
+    const turn = `(turn ${state.loopCount ?? 0})`;
+    const status = state.summary ? `Loop active: ${state.summary} ${turn}` : `Loop active ${turn}`;
+    if (ctx.mode !== "tui") {
+      ctx.ui.setWidget("loop", [ctx.ui.theme.fg("accent", status)]);
+      return;
+    }
+
+    ctx.ui.setWidget(
+      "loop",
+      (tui: TUI & Partial<Pick<TuiMainScreen, "getFocusedComponent">>, theme) => {
+        const sessionKey =
+          ctx.sessionManager.getSessionFile() ?? `session:${ctx.sessionManager.getSessionId()}`;
+        // When Review or Subagent owns the interrupt, leave the key to its cancellation dialog.
+        function hasCancelAllGuard() {
+          const request = { sessionKey, active: false, confirming: false };
+          pi.events.emit("tau:interrupt", request);
+          return request.active || request.confirming;
+        }
+        const dispose = ctx.ui.onTerminalInput((data) => {
+          if (isKeyRelease(data) || !getKeybindings().matches(data, "app.interrupt")) return;
+          const editor = tui.getFocusedComponent?.();
+          if (!editor) return;
+          if (pendingConfirmation?.editor === editor) return { consume: true };
+          if (
+            uiPromptActive ||
+            pendingConfirmation ||
+            !loopState.active ||
+            !("onEscape" in editor) ||
+            typeof editor.onEscape !== "function" ||
+            ("isShowingAutocomplete" in editor &&
+              typeof editor.isShowingAutocomplete === "function" &&
+              editor.isShowingAutocomplete()) ||
+            hasCancelAllGuard()
+          )
+            return;
+          confirmBreak(ctx, editor);
+          return { consume: true };
+        });
+        const text = new Text("", 1, 0);
+        return {
+          render(width) {
+            const key =
+              tui.getFocusedComponent && !hasCancelAllGuard()
+                ? keyText("app.interrupt").replace(/\besc(?:ape)?\b/gi, "Esc")
+                : "";
+            const hint = key ? ` ${theme.fg("dim", `${key} stop`)}` : "";
+            text.setText(theme.fg("accent", status) + hint);
+            return text.render(width);
+          },
+          invalidate: () => text.invalidate(),
+          dispose,
+        };
+      },
+    );
+  }
 
   function persistState(state: LoopStateData): void {
     pi.appendEntry(LOOP_STATE_ENTRY, state);
@@ -222,12 +284,12 @@ export default function loopExtension(pi: ExtensionAPI): void {
   async function setLoopState(
     state: LoopStateData,
     ctx: ExtensionContext,
-    confirmationOwner?: AbortConfirmation,
+    confirmationOwner?: BreakConfirmation,
   ): Promise<boolean> {
     const generation = ++loopGeneration;
     cancelScheduledLoopPrompt();
     loopState = state;
-    const cancelled = Promise.all([cancelSummary(), cancelAbortConfirmation(confirmationOwner)]);
+    const cancelled = Promise.all([cancelSummary(), cancelConfirmation(confirmationOwner)]);
     try {
       persistState(state);
       updateStatus(ctx, state);
@@ -243,35 +305,43 @@ export default function loopExtension(pi: ExtensionAPI): void {
 
   async function breakLoop(
     ctx: ExtensionContext,
-    confirmationOwner?: AbortConfirmation,
+    confirmationOwner?: BreakConfirmation,
   ): Promise<void> {
     if (await setLoopState({ active: false }, ctx, confirmationOwner))
       ctx.ui.notify("Loop ended", "info");
   }
 
-  function scheduleAbortConfirmation(ctx: ExtensionContext): void {
-    if (pendingAbortConfirmation) return;
+  // An editor interrupt can be consumed before it aborts anything. SDK/RPC aborts
+  // reach us only after settlement, when declining means starting another iteration.
+  function confirmBreak(ctx: ExtensionContext, editor?: Component): void {
+    if (pendingConfirmation) return;
     const generation = loopGeneration;
-    // Don't await user interaction in settlement: disposal joins it before emitting shutdown.
-    const operation: AbortConfirmation = {
+    const operation: BreakConfirmation = {
       controller: new AbortController(),
-      done: nextCheckPhase()
-        .then(async () => {
-          if (operation.controller.signal.aborted || generation !== loopGeneration) return;
-          const confirmed = await ctx.ui.confirm(
-            "Break active loop?",
-            "Operation aborted. Break out of the loop?",
-            { signal: operation.controller.signal },
-          );
-          if (operation.controller.signal.aborted || generation !== loopGeneration) return;
-          if (confirmed) await breakLoop(ctx, operation);
-          else scheduleLoopPrompt(ctx);
-        })
-        .finally(() => {
-          if (pendingAbortConfirmation === operation) pendingAbortConfirmation = undefined;
-        }),
+      done: Promise.resolve(),
+      editor,
+      repeatOnDecline: !editor || !!pendingLoopPrompt,
     };
-    pendingAbortConfirmation = operation;
+    cancelScheduledLoopPrompt();
+    pendingConfirmation = operation;
+    operation.done = (async () => {
+      // Defer post-abort UI until settlement returns so shutdown can cancel it.
+      if (!editor) await nextCheckPhase();
+      const { signal } = operation.controller;
+      if (signal.aborted || generation !== loopGeneration) return;
+      const confirmed = await ctx.ui.confirm(
+        "Break active loop?",
+        editor
+          ? "Stop future iterations without cancelling current work?"
+          : "Operation aborted. Stop future iterations?",
+        { signal },
+      );
+      if (signal.aborted || generation !== loopGeneration) return;
+      if (confirmed) await breakLoop(ctx, operation);
+      else if (operation.repeatOnDecline) scheduleLoopPrompt(ctx);
+    })().finally(() => {
+      if (pendingConfirmation === operation) pendingConfirmation = undefined;
+    });
     void operation.done.catch((error: unknown) => {
       console.error(
         `Loop confirmation failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -279,8 +349,8 @@ export default function loopExtension(pi: ExtensionAPI): void {
     });
   }
 
-  function cancelAbortConfirmation(owner?: AbortConfirmation): Promise<void> {
-    const operation = pendingAbortConfirmation;
+  function cancelConfirmation(owner?: BreakConfirmation): Promise<void> {
+    const operation = pendingConfirmation;
     // A confirmation must not join itself while applying its answer. Other lifecycle
     // callers still cancel and join the entire operation, including that state change.
     if (!operation || operation === owner) return Promise.resolve();
@@ -328,7 +398,8 @@ export default function loopExtension(pi: ExtensionAPI): void {
 
   async function triggerLoopPrompt(ctx: ExtensionContext): Promise<void> {
     const prompt = loopState.prompt;
-    if (!loopState.active || !loopState.mode || !prompt) return;
+    // A loop armed during existing work can still be stopped before its first iteration.
+    if (!loopState.active || !loopState.mode || !prompt || !ctx.isIdle()) return;
     if (!pi.getActiveTools().includes("signal_loop_success")) {
       if (await setLoopState({ active: false }, ctx)) notifyMissingSuccessTool(ctx);
       return;
@@ -365,7 +436,7 @@ export default function loopExtension(pi: ExtensionAPI): void {
 
     pendingLoopPrompt = setImmediate(() => {
       pendingLoopPrompt = undefined;
-      if (!loopState.active || !ctx.isIdle()) return;
+      if (!loopState.active) return;
       const done = triggerLoopPrompt(ctx)
         .catch((error: unknown) => {
           const message = error instanceof Error ? error.message : String(error);
@@ -385,73 +456,28 @@ export default function loopExtension(pi: ExtensionAPI): void {
     pendingLoopPrompt = undefined;
   }
 
-  async function showLoopSelector(ctx: ExtensionContext): Promise<LoopStateData | null> {
+  async function showLoopSelector(ctx: ExtensionContext): Promise<LoopMode | "stop" | undefined> {
+    const labels: string[] = LOOP_PRESETS.map((preset) => preset.label);
+    if (loopState.active) labels.unshift(STOP_LABEL);
     const selection = await ctx.ui.select(
-      "Select a loop preset",
-      LOOP_PRESETS.map((preset) => preset.label),
+      loopState.active ? "Select a loop action" : "Select a loop preset",
+      labels,
     );
-    const preset = LOOP_PRESETS.find((preset) => preset.label === selection);
-
-    switch (preset?.value) {
-      case "tests":
-        return { active: true, mode: "tests", prompt: buildPrompt("tests") };
-      case "self":
-        return { active: true, mode: "self", prompt: buildPrompt("self") };
-      case "custom": {
-        const condition = await ctx.ui.editor("Enter loop breakout condition:", "");
-        if (!condition?.trim()) return null;
-        return {
-          active: true,
-          mode: "custom",
-          condition: condition.trim(),
-          prompt: buildPrompt("custom", condition.trim()),
-        };
-      }
-      default:
-        return null;
-    }
+    return selection === STOP_LABEL
+      ? "stop"
+      : LOOP_PRESETS.find((preset) => preset.label === selection)?.value;
   }
 
-  function parseArgs(args: string | undefined): LoopStateData | null {
-    if (!args?.trim()) return null;
-    const parts = args.trim().split(/\s+/);
-    const mode = parts[0]?.toLowerCase();
-
-    switch (mode) {
-      case "tests":
-        return { active: true, mode: "tests", prompt: buildPrompt("tests") };
-      case "self":
-        return { active: true, mode: "self", prompt: buildPrompt("self") };
-      case "custom": {
-        const condition = parts.slice(1).join(" ").trim();
-        if (!condition) return null;
-        return {
-          active: true,
-          mode: "custom",
-          condition,
-          prompt: buildPrompt("custom", condition),
-        };
-      }
-      default:
-        return null;
-    }
-  }
-
-  function getLoopArgumentCompletions(
-    prefix: string,
-  ): Array<{ value: string; label: string }> | null {
-    const trimmed = prefix.trim().toLowerCase();
-    if (trimmed.includes(" ")) return null;
-
-    const options = [
-      { value: "tests", label: "tests" },
-      { value: "self", label: "self" },
-      { value: "custom ", label: "custom" },
-    ];
-    const matches = options.filter((option) => option.label.startsWith(trimmed));
-    if (!matches.length) return null;
-
-    return matches;
+  function getLoopArgumentCompletions(prefix: string) {
+    const token = prefix.trimStart().toLowerCase();
+    if (/\s/.test(token)) return null;
+    const matches = LOOP_PRESETS.filter(({ value }) => value.startsWith(token)).map(
+      ({ value }) => ({
+        value: value === "custom" ? "custom " : value,
+        label: value,
+      }),
+    );
+    return matches.length ? matches : null;
   }
 
   pi.registerTool(
@@ -485,21 +511,34 @@ export default function loopExtension(pi: ExtensionAPI): void {
   );
 
   pi.registerCommand("loop", {
-    description: "Start a follow-up loop until a breakout condition is met",
+    description: "Choose a loop preset or stop an active loop",
     getArgumentCompletions: getLoopArgumentCompletions,
     handler: async (args, ctx) => {
-      let nextState = parseArgs(args);
-      if (!nextState) {
-        if (ctx.mode !== "tui") {
-          ctx.ui.notify("Usage: /loop tests | /loop custom <condition> | /loop self", "warning");
+      const generationAtInput = loopGeneration;
+      const input = args.trim();
+      const name = input.split(/\s+/, 1)[0].toLowerCase();
+      let condition = input.slice(name.length).trim();
+      let mode: LoopMode | undefined = LOOP_PRESETS.find(({ value }) => value === name)?.value;
+      if (!name && ctx.mode === "tui") {
+        const selection = await showLoopSelector(ctx);
+        if (!selection || generationAtInput !== loopGeneration) return;
+        if (selection === "stop") {
+          await breakLoop(ctx);
           return;
         }
-        nextState = await showLoopSelector(ctx);
+        mode = selection;
       }
-
-      if (!nextState) {
-        ctx.ui.notify("Loop cancelled", "info");
+      if (
+        !mode ||
+        (mode !== "custom" && condition) ||
+        (mode === "custom" && !condition && ctx.mode !== "tui")
+      ) {
+        ctx.ui.notify("Usage: /loop tests | /loop custom <condition> | /loop self", "warning");
         return;
+      }
+      if (mode === "custom" && !condition) {
+        condition = (await ctx.ui.editor("Enter loop breakout condition:", ""))?.trim() ?? "";
+        if (!condition || generationAtInput !== loopGeneration) return;
       }
 
       if (loopState.active) {
@@ -517,7 +556,14 @@ export default function loopExtension(pi: ExtensionAPI): void {
         return;
       }
 
-      const summarizedState: LoopStateData = { ...nextState, summary: undefined, loopCount: 0 };
+      if (generationAtInput !== loopGeneration) return;
+      const summarizedState: LoopStateData = {
+        active: true,
+        mode,
+        condition: condition || undefined,
+        prompt: buildPrompt(mode, condition),
+        loopCount: 0,
+      };
       if (!(await setLoopState(summarizedState, ctx))) return;
       const generation = loopGeneration;
       ctx.ui.notify("Loop active", "info");
@@ -527,13 +573,18 @@ export default function loopExtension(pi: ExtensionAPI): void {
     },
   });
 
-  pi.on("input", async () => {
-    await cancelAbortConfirmation();
+  pi.on("ui_prompt_start", () => {
+    uiPromptActive = true;
+  });
+  pi.on("ui_prompt_end", () => {
+    uiPromptActive = false;
   });
 
-  pi.on("agent_start", async () => {
-    await cancelAbortConfirmation();
-  });
+  function retirePostAbortConfirmation() {
+    if (pendingConfirmation && !pendingConfirmation.editor) return cancelConfirmation();
+  }
+  pi.on("input", retirePostAbortConfirmation);
+  pi.on("agent_start", retirePostAbortConfirmation);
 
   pi.on("agent_end", (event) => {
     lastAssistantStopReason = event.messages.findLast(
@@ -550,8 +601,13 @@ export default function loopExtension(pi: ExtensionAPI): void {
       return;
     }
 
+    if (pendingConfirmation) {
+      // Settlement while the question is open must not spend another iteration.
+      pendingConfirmation.repeatOnDecline = true;
+      return;
+    }
     if (event.aborted || lastAssistantStopReason === "aborted") {
-      if (ctx.hasUI) scheduleAbortConfirmation(ctx);
+      if (ctx.hasUI) confirmBreak(ctx);
       else await breakLoop(ctx);
       return;
     }
@@ -593,11 +649,7 @@ export default function loopExtension(pi: ExtensionAPI): void {
     cancelScheduledLoopPrompt();
     const generation = ++loopGeneration;
     lastAssistantStopReason = undefined;
-    const cancelled = Promise.all([
-      cancelSummary(),
-      pendingLoopDispatch,
-      cancelAbortConfirmation(),
-    ]);
+    const cancelled = Promise.all([cancelSummary(), pendingLoopDispatch, cancelConfirmation()]);
     try {
       loopState = loadState(ctx);
       updateStatus(ctx, loopState);
@@ -611,9 +663,15 @@ export default function loopExtension(pi: ExtensionAPI): void {
 
   pi.on("session_tree", (_event, ctx) => restoreLoopState(ctx));
 
-  pi.on("session_shutdown", async () => {
+  pi.on("session_shutdown", async (_event, ctx) => {
     loopGeneration += 1;
     cancelScheduledLoopPrompt();
-    await Promise.all([cancelSummary(), pendingLoopDispatch, cancelAbortConfirmation()]);
+    const wasActive = loopState.active;
+    loopState = { active: false }; // Leave the saved branch state untouched on interactive shutdown.
+    try {
+      if (wasActive && ctx.mode === "tui") ctx.ui.setWidget("loop", undefined);
+    } finally {
+      await Promise.all([cancelSummary(), pendingLoopDispatch, cancelConfirmation()]);
+    }
   });
 }
