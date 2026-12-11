@@ -26,7 +26,7 @@ The config file is still used for pairing state:
 }
 ```
 
-Set `TAU_TELEGRAM_DISABLE=1` to disable this extension for a process. Subagent children are excluded automatically.
+Set `TAU_TELEGRAM_DISABLE=1` to disable this extension for a process. Pi’s automatic terminal resume (OSC 7577) does not preserve that environment variable: a paired session can reconnect after a terminal restart. If it must stay disconnected, disable Telegram in the Pi profile or turn off automatic resume for that invocation. Subagent children are excluded automatically.
 
 ### Internal launch environment
 

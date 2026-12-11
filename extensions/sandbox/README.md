@@ -4,6 +4,8 @@ Sandboxes Bash commands and their descendants on macOS and Linux, including call
 
 Relative filesystem rules and socket paths resolve from the owning session's working directory, including session-only `/sandbox filesystem` changes. Configuration files are not rewritten by permission approvals.
 
+Pi’s automatic terminal resume (OSC 7577) does not replay `--sandbox-config` or `--no-sandbox`. A restarted terminal can therefore use a different policy. If you rely on a launch-only policy, start Pi without a resume token, for example `env -u OSC7577_TOKEN pi --sandbox-config ./sandbox.json`.
+
 ## macOS application launching
 
 The macOS-only `allowAppleEvents` setting defaults to `false`. To opt in, add it to your global `sandbox.json` in Pi's agent directory (normally `~/.pi/agent`), or to a trusted configuration file explicitly selected with `--sandbox-config`:

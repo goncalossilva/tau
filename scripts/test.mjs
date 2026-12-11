@@ -97,8 +97,6 @@ async function createTestEnvironment(directory) {
     XDG_DATA_HOME: path.join(home, ".local", "share"),
     PI_CODING_AGENT_DIR: agentDir,
     PI_OFFLINE: "1",
-    PI_SKIP_VERSION_CHECK: "1",
-    PI_TELEMETRY: "0",
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: path.join(home, ".gitconfig"),
     GIT_TERMINAL_PROMPT: "0",

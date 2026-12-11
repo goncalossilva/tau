@@ -1,8 +1,10 @@
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
+import { dirname, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import {
   copyToClipboard,
+  getAgentDir,
   SessionManager,
   highlightCode,
   type SessionHeader,
@@ -169,6 +171,7 @@ function persistFork(manager: SessionManager): string {
   if (!fs.existsSync(sessionFile)) {
     const contents =
       [header, ...manager.getEntries()].map((entry) => JSON.stringify(entry)).join("\n") + "\n";
+    fs.mkdirSync(dirname(sessionFile), { recursive: true });
     const fd = fs.openSync(sessionFile, "wx");
     try {
       fs.writeFileSync(fd, contents);
@@ -254,17 +257,13 @@ export default function (pi: ExtensionAPI) {
             (entry.message.role === "user" || entry.message.role === "assistant"),
         );
 
-      let forkFile: string;
+      const sessionDir = ctx.sessionManager.getSessionDir();
+      let forkManager: SessionManager;
       if (leafId && hasValidSessionFile(sessionFile)) {
-        const forkManager = SessionManager.open(
-          sessionFile,
-          ctx.sessionManager.getSessionDir(),
-          ctx.cwd,
-        );
+        forkManager = SessionManager.open(sessionFile, sessionDir, ctx.cwd);
         if (!forkManager.createBranchedSession(leafId)) {
           throw new Error("Failed to create branched session");
         }
-        forkFile = persistFork(forkManager);
       } else {
         if (leafId && hasPersistedMessage) {
           throw new Error(`Current session file is missing or invalid: ${sessionFile}`);
@@ -276,18 +275,25 @@ export default function (pi: ExtensionAPI) {
         if (ctx.hasUI) ctx.ui.notify(message, "warning");
         else console.error(message);
 
-        forkFile = persistFork(
-          SessionManager.create(ctx.cwd, ctx.sessionManager.getSessionDir(), {
-            parentSession: sessionFile,
-          }),
-        );
+        forkManager = SessionManager.create(ctx.cwd, sessionDir, {
+          parentSession: resolve(sessionFile),
+        });
       }
 
-      const resumeCommand = `cd ${shellQuote(ctx.cwd)} && pi --session ${shellQuote(forkFile)}`;
+      // Pi resolves a relative vault from the parent process, not the launcher cwd.
+      const forkFile = resolve(persistFork(forkManager));
+      const sessionDirArg = forkManager.usesDefaultSessionDir()
+        ? ""
+        : ` --session-dir ${shellQuote(resolve(forkManager.getSessionDir()))}`;
+      const profileAssignment = process.env.PI_CODING_AGENT_DIR
+        ? `PI_CODING_AGENT_DIR=${shellQuote(resolve(getAgentDir()))} `
+        : "";
+      const piCommand = `${profileAssignment}pi --session ${shellQuote(forkFile)}${sessionDirArg}`;
+      const resumeCommand = `cd ${shellQuote(ctx.cwd)} && ${piCommand}`;
 
       const terminalFlag = getStringFlag(pi, TERMINAL_FLAG);
       if (terminalFlag) {
-        await launchTerminal(terminalFlag, forkFile, resumeCommand, ctx);
+        await launchTerminal(terminalFlag, { forkFile, piCommand, resumeCommand }, ctx);
         return;
       }
 
@@ -307,8 +313,7 @@ export default function (pi: ExtensionAPI) {
 
         const resolvedLayout = tmuxLayout ?? "window";
         const layoutConfig = TMUX_LAYOUT_CONFIG[resolvedLayout];
-        const tmuxCommand = `pi --session ${shellQuote(forkFile)}`;
-        const result = await pi.exec("tmux", layoutConfig.commandArgs(ctx.cwd, tmuxCommand));
+        const result = await pi.exec("tmux", layoutConfig.commandArgs(ctx.cwd, piCommand));
         if (result.code !== 0) {
           const details = result.stderr || result.stdout || "tmux command failed";
           if (ctx.hasUI) {
@@ -334,8 +339,11 @@ export default function (pi: ExtensionAPI) {
 
   async function launchTerminal(
     template: string,
-    forkFile: string,
-    resumeCommand: string,
+    {
+      forkFile,
+      piCommand,
+      resumeCommand,
+    }: { forkFile: string; piCommand: string; resumeCommand: string },
     ctx: ExtensionCommandContext,
   ) {
     const reportFailure = (message: string) =>
@@ -358,7 +366,7 @@ export default function (pi: ExtensionAPI) {
           ...process.env,
           TAU_BRANCH_CWD: ctx.cwd,
           TAU_BRANCH_SESSION: forkFile,
-          TAU_BRANCH_COMMAND: `pi --session ${shellQuote(forkFile)}`,
+          TAU_BRANCH_COMMAND: piCommand,
         },
         detached: true,
         stdio: "ignore",

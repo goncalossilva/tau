@@ -34,6 +34,7 @@ export async function createPiResources(
   const settingsManager = SettingsManager.inMemory({
     compaction: { enabled: false },
     retry: { enabled: false },
+    radiusIntroShown: true,
   });
   const modelRuntime = await ModelRuntime.create({
     credentials,

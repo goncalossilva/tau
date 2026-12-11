@@ -644,19 +644,18 @@ describe("worktree", { concurrency: false }, () => {
     test(`switching an unpersisted empty session uses ${storage} storage without inventing history`, async () => {
       const target = `${repo}-empty-dock`;
       git(repo, "worktree", "add", "-b", "empty-dock", target);
-      history = SessionManager.create(
-        repo,
-        storage === "default" ? undefined : path.join(directory!, "custom vault"),
-      );
+      const vault = storage === "default" ? undefined : path.join(directory!, "custom vault");
+      history = SessionManager.create(repo, vault);
       ui = await openWorktree(directory!, history, failures);
       const sourceFile = history.getSessionFile()!;
-      await assert.rejects(access(sourceFile), { code: "ENOENT" });
-      const files = await readdir(history.getSessionDir());
+      const targetDir = SessionManager.create(target, vault).getSessionDir();
+      await assert.rejects(access(targetDir), { code: "ENOENT" });
       ui.cancelSwitch = true;
       await ui.prompt("/worktree switch empty-dock");
+      assert.equal(ui.notices.at(-1)?.message, "Cancelled");
       assert.equal(ui.cwd, repo);
-      assert.deepEqual(await readdir(history.getSessionDir()), files);
-      assert.deepEqual(await SessionManager.list(target), []);
+      assert.deepEqual(await readdir(targetDir), [], "cancellation leaves no fork file");
+      await assert.rejects(access(sourceFile), { code: "ENOENT" });
       ui.cancelSwitch = false;
       await ui.prompt("/worktree switch empty-dock");
       assert.equal(ui.cwd, target);

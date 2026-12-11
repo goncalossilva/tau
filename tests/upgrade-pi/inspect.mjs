@@ -22,8 +22,6 @@ for (const name of [
   assert.equal(process.env[name], undefined, name);
 }
 assert.equal(process.env.PI_OFFLINE, "1");
-assert.equal(process.env.PI_SKIP_VERSION_CHECK, "1");
-assert.equal(process.env.PI_TELEMETRY, "0");
 assert.equal(process.env.GIT_CONFIG_GLOBAL, path.join(home, ".gitconfig"));
 assert.equal(process.env.GIT_CONFIG_NOSYSTEM, "1");
 assert.ok(!process.cwd().startsWith(path.dirname(fileURLToPath(import.meta.url))));

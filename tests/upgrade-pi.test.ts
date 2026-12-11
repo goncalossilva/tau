@@ -105,7 +105,6 @@ describe("upgrade-pi runtime validation", () => {
       XDG_DATA_HOME: home,
       XDG_STATE_HOME: home,
       PI_OFFLINE: "0",
-      PI_TELEMETRY: "1",
       ANTHROPIC_API_KEY: "not-a-real-key",
       AWS_PROFILE: "poison",
       GOOGLE_APPLICATION_CREDENTIALS: poison,

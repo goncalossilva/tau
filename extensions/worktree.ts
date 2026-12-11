@@ -1237,6 +1237,7 @@ function createFreshSessionFile(targetCwd: string, sessionDir?: string): string 
   const sessionFile = session.getSessionFile()!;
   // Pi persists the session on its first user or assistant message. Persist the
   // native header so switchSession can open an otherwise empty conversation.
+  fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
   fs.writeFileSync(sessionFile, `${JSON.stringify(session.getHeader())}\n`, { flag: "wx" });
   return sessionFile;
 }

@@ -39,7 +39,11 @@ describe("branch-term", { concurrency: false }, () => {
 
   beforeEach(async () => {
     failures = [];
-    previousEnvironment = { TMUX: process.env.TMUX, PI_HYPERLINKS: process.env.PI_HYPERLINKS };
+    previousEnvironment = {
+      TMUX: process.env.TMUX,
+      PI_HYPERLINKS: process.env.PI_HYPERLINKS,
+      PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
+    };
     process.env.TMUX = "tau-fixture-socket,1,0";
     process.env.PI_HYPERLINKS = "0"; // No capability probe against a user's tmux server.
     clipboard = clipboardBoundary(failures);
@@ -90,7 +94,7 @@ describe("branch-term", { concurrency: false }, () => {
 
     await ui.prompt("/branch");
 
-    const fork = await reopenTmuxFork(external.launches, history.getCwd());
+    const fork = await reopenTmuxFork(external.launches, history);
     assert.deepEqual(fork.getEntries(), entries);
     assert.equal(fork.getHeader()?.parentSession, sourceFile);
   });
@@ -139,7 +143,7 @@ describe("branch-term", { concurrency: false }, () => {
       "-c",
       history.getCwd(),
     ]);
-    const fork = await reopenTmuxFork(external.launches, history.getCwd());
+    const fork = await reopenTmuxFork(external.launches, history);
     assert.notEqual(fork.getSessionId(), sourceId);
     assert.equal(fork.getHeader()?.parentSession, sourceFile);
     assert.equal(fork.getCwd(), history.getCwd());
@@ -203,7 +207,7 @@ describe("branch-term", { concurrency: false }, () => {
     await Promise.all([prompt, branch]);
     await ui.session.waitForIdle();
 
-    const fork = await reopenTmuxFork(external.launches, history.getCwd());
+    const fork = await reopenTmuxFork(external.launches, history);
     assert.equal(requests, 2);
     assert.equal(ui.session.pendingMessageCount, 0);
     assert.equal(ui.session.sessionId, sourceId);
@@ -236,6 +240,62 @@ describe("branch-term", { concurrency: false }, () => {
     );
   });
 
+  for (const storage of ["default", "relative custom", "profile default"] as const) {
+    test(`hands off the first fork in ${storage} storage and keeps /new there`, async () => {
+      delete process.env.TMUX;
+      const profile =
+        storage === "profile default"
+          ? path.join(directory!, "captain's profile $coins")
+          : undefined;
+      if (profile) process.env.PI_CODING_AGENT_DIR = path.relative(process.cwd(), profile);
+      else delete process.env.PI_CODING_AGENT_DIR;
+      const cwd = history.getCwd();
+      const sessionDir =
+        storage === "relative custom"
+          ? path.relative(process.cwd(), path.join(directory!, "new vault's $coins", "sessions"))
+          : undefined;
+      history = SessionManager.create(cwd, sessionDir);
+      const sourceFile = history.getSessionFile()!;
+      const destination = path.resolve(history.getSessionDir());
+      ui = await openBranch(directory!, history, failures);
+      await assert.rejects(access(destination), { code: "ENOENT" });
+
+      await ui.prompt("/branch");
+
+      const entry = recoveryEntry(history);
+      const invocation = interpretCommand(entry.data!.command, directory!);
+      assert.equal(invocation.cwd, cwd);
+      assert.equal(
+        invocation.agentDir,
+        profile,
+        "the fresh shell receives only the configured profile",
+      );
+      const cli = parseArgs(invocation.args);
+      assert.deepEqual(cli.diagnostics, []);
+      assert.ok(cli.session && path.isAbsolute(cli.session));
+      assert.equal(path.dirname(cli.session), destination);
+      assert.equal(cli.sessionDir, sessionDir === undefined ? undefined : destination);
+      await access(cli.session);
+      assert.equal(ui.session.sessionFile, sourceFile);
+      await assert.rejects(access(sourceFile), { code: "ENOENT" });
+
+      await ui.dispose();
+      // Open the fork with the profile seen by the child, not the parent's environment.
+      if (invocation.agentDir) process.env.PI_CODING_AGENT_DIR = invocation.agentDir;
+      else delete process.env.PI_CODING_AGENT_DIR;
+      const fork = SessionManager.open(cli.session, cli.sessionDir);
+      assert.equal(fork.getHeader()?.parentSession, path.resolve(sourceFile));
+      assert.deepEqual(fork.getEntries(), []);
+      ui = await openBranch(directory!, fork, failures);
+      assert.deepEqual(await ui.newSession(), { cancelled: false });
+      ui.session.sessionManager.appendMessage({ role: "user", content: "More tea?", timestamp: 0 });
+      const next = ui.session.sessionFile!;
+      assert.notEqual(next, cli.session);
+      assert.equal(path.dirname(next), destination);
+      await access(next);
+    });
+  }
+
   for (const mode of ["tui", "json", "rpc", "print"] as const) {
     test(`keeps an exact recovery command after tmux fails in ${mode}, including sessions in a custom vault`, async () => {
       process.env.PI_CLIPBOARD_OSC52 = "1";
@@ -262,7 +322,7 @@ describe("branch-term", { concurrency: false }, () => {
         unsubscribe();
       }
 
-      const fork = await reopenTmuxFork(external.launches, history.getCwd());
+      const fork = await reopenTmuxFork(external.launches, history);
       assert.deepEqual(fork.getEntries(), originalEntries);
       assert.equal(ui.session.sessionFile, sourceFile);
       assert.deepEqual((await readFile(sourceFile)).subarray(0, before.length), before);
@@ -321,8 +381,8 @@ describe("branch-term", { concurrency: false }, () => {
       assert.equal(invocation.cwd, history.getCwd(), "shell quoting preserves the owning cwd");
       assert.deepEqual(
         invocation.args,
-        ["--session", fork.getSessionFile()],
-        "a custom-vault fork needs its file path; a bare UUID is not discoverable in default session storage",
+        ["--session", fork.getSessionFile(), "--session-dir", history.getSessionDir()],
+        "recovery opens the exact fork and retains the custom vault for new sessions",
       );
     });
   }
@@ -376,7 +436,7 @@ describe("branch-term", { concurrency: false }, () => {
 
       await ui.prompt("/branch");
 
-      const fork = await reopenTmuxFork(external.launches, history.getCwd());
+      const fork = await reopenTmuxFork(external.launches, history);
       assert.deepEqual(fork.getEntries(), history.getEntries());
       assert.deepEqual(await readFile(history.getSessionFile()!), before);
       assert.deepEqual(
@@ -419,10 +479,15 @@ describe("branch-term", { concurrency: false }, () => {
         if (placeholder === "{command}") {
           const invocation = interpretCommand(file, history.getCwd());
           assert.equal(invocation.cwd, history.getCwd());
-          assert.equal(invocation.args[0], "--session");
-          assert.equal(invocation.args.length, 2);
           file = invocation.args[1];
+          assert.deepEqual(invocation.args, [
+            "--session",
+            file,
+            "--session-dir",
+            history.getSessionDir(),
+          ]);
         }
+        assert.equal(path.dirname(file), history.getSessionDir());
         await access(file);
         const fork = SessionManager.open(file);
         assert.deepEqual(fork.getEntries(), history.getEntries());
@@ -464,11 +529,16 @@ describe("branch-term", { concurrency: false }, () => {
         const entry = recoveryEntry(SessionManager.open(history.getSessionFile()!));
         const invocation = interpretCommand(entry.data!.command, directory!);
         assert.equal(invocation.cwd, history.getCwd());
-        assert.equal(invocation.args[0], "--session");
-        assert.equal(invocation.args.length, 2);
-        await access(invocation.args[1]);
+        const file = invocation.args[1];
+        assert.deepEqual(invocation.args, [
+          "--session",
+          file,
+          "--session-dir",
+          history.getSessionDir(),
+        ]);
+        await access(file);
         assert.equal(
-          SessionManager.open(invocation.args[1]).getHeader()?.parentSession,
+          SessionManager.open(file).getHeader()?.parentSession,
           history.getSessionFile(),
         );
         assert.deepEqual(history.buildSessionContext(), context);
@@ -509,7 +579,12 @@ describe("branch-term", { concurrency: false }, () => {
         .split("\n")
         .find((line) => line.startsWith("cd "));
       assert.ok(command, "failed persistence must not discard the manual recovery command");
-      assert.deepEqual(interpretCommand(command, directory!).args, ["--session", request.args[0]]);
+      assert.deepEqual(interpretCommand(command, directory!).args, [
+        "--session",
+        request.args[0],
+        "--session-dir",
+        history.getSessionDir(),
+      ]);
       assert.deepEqual(await readFile(backup), before);
     });
 
@@ -550,7 +625,8 @@ describe("branch-term", { concurrency: false }, () => {
         assert.deepEqual((await readFile(sourceFile)).subarray(0, before.length), before);
         assert.deepEqual(interpretCommand(entry.data!.command, directory!), {
           cwd: history.getCwd(),
-          args: ["--session", request.args[0]],
+          agentDir: process.env.PI_CODING_AGENT_DIR,
+          args: ["--session", request.args[0], "--session-dir", history.getSessionDir()],
         });
         assert.deepEqual(
           recoveryEntry(ui.session.sessionManager),
@@ -642,7 +718,7 @@ describe("branch-term", { concurrency: false }, () => {
 
       assert.equal(history.getLeafId(), leaf);
       assert.deepEqual(await readFile(history.getSessionFile()!), before);
-      const fork = await reopenTmuxFork(external.launches, history.getCwd());
+      const fork = await reopenTmuxFork(external.launches, history);
       assert.deepEqual(
         fork.getEntries(),
         selected,
@@ -786,6 +862,9 @@ async function openBranch(
       queuedBranch,
       shutdownStarted,
       shutdownEntries,
+      newSession() {
+        return runtime.newSession();
+      },
       prompt(text: string) {
         const work = runtime.session.prompt(text, { source: "interactive" });
         pending.push(work);
@@ -953,7 +1032,7 @@ function interpretCommand(command: string, cwd: string) {
       "--norc",
       "-c",
       `
-    pi() { printf '%s\\0' "$PWD" "$@"; }
+    pi() { printf '%s\\0' "$PWD" "\${PI_CODING_AGENT_DIR-}" "$@"; }
     ${command}
   `,
     ],
@@ -962,18 +1041,19 @@ function interpretCommand(command: string, cwd: string) {
   assert.equal(result.status, 0, result.stderr || result.error?.message);
   const words = result.stdout.split("\0");
   assert.equal(words.pop(), "", "the invocation is NUL-delimited, including its final argument");
-  return { cwd: words[0], args: words.slice(1) };
+  return { cwd: words[0], agentDir: words[1] || undefined, args: words.slice(2) };
 }
 
 /** Reopen the advertised destination, checking existence first because SessionManager.open accepts missing paths. */
-async function reopenTmuxFork(launches: string[][], cwd: string) {
+async function reopenTmuxFork(launches: string[][], history: SessionManager) {
   assert.equal(launches.length, 1, "exactly one destination receives the fork");
+  const cwd = history.getCwd();
+  const sessionDir = history.getSessionDir();
   const invocation = interpretCommand(launches[0].at(-1)!, cwd);
   assert.equal(invocation.cwd, cwd);
-  assert.equal(invocation.args.length, 2);
-  assert.equal(invocation.args[0], "--session");
   const file = invocation.args[1];
-  assert.ok(path.isAbsolute(file), "tmux receives an unambiguous session path");
+  assert.equal(path.dirname(file), sessionDir, "tmux receives the absolute path in the vault");
+  assert.deepEqual(invocation.args, ["--session", file, "--session-dir", sessionDir]);
   await assert.doesNotReject(
     () => access(file),
     "the advertised fork must exist before another terminal tries to resume it",
