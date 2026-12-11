@@ -529,19 +529,14 @@ export default function (pi: ExtensionAPI) {
         }
 
         try {
-          if (idle) {
-            pi.sendUserMessage(inject.text);
-            state.pendingInjectedTexts.shift();
-            sendInjectResult(inject.id, "accepted");
-            if (state.pendingInjectedTexts.length > 0) {
-              schedulePendingInjectedFlush(500);
-            }
-            return;
-          }
-
+          // Starts immediately if still idle; otherwise queues behind the prompt that won the race.
           pi.sendUserMessage(inject.text, { deliverAs: "followUp" });
           state.pendingInjectedTexts.shift();
           sendInjectResult(inject.id, "accepted");
+          if (idle) {
+            if (state.pendingInjectedTexts.length > 0) schedulePendingInjectedFlush(500);
+            return;
+          }
         } catch {
           schedulePendingInjectedFlush(500);
           return;

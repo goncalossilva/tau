@@ -138,17 +138,11 @@ function queueFixPass(
   ctx: ExtensionCommandContext,
   reviewDetails: ReviewMessageDetails,
   additionalContext: string | undefined,
-  options: { forceFollowUp?: boolean } = {},
-): { startsImmediately: boolean } {
+): void {
   const fixPrompt = buildFixPrompt(reviewDetails, additionalContext);
-  const startsImmediately = ctx.isIdle();
-  const delivery =
-    options.forceFollowUp || !startsImmediately || ctx.hasPendingMessages()
-      ? { deliverAs: "followUp" as const }
-      : undefined;
-  pi.sendUserMessage(fixPrompt, delivery);
+  // Another prompt can start while Pi prepares this one, even if the session is idle now.
+  pi.sendUserMessage(fixPrompt, { deliverAs: "followUp" });
   notify(ctx, "Queued autonomous fix pass from review findings.", "info");
-  return { startsImmediately };
 }
 
 function getLastAssistantMessage(messages: AgentEndMessages): AgentEndMessage | undefined {
@@ -181,7 +175,7 @@ export async function runFixPassFromReview(
 
   const startCountBeforeSteering = agentTracker.getStartCount();
   const steeringStartsImmediately = ctx.isIdle();
-  const sentSteering = reviewMessageQueue.flushSteering(ctx, { forceFollowUp: true });
+  const sentSteering = reviewMessageQueue.flushSteering(ctx);
   await waitForPromptStartIfImmediate(
     agentTracker,
     startCountBeforeSteering,
@@ -189,10 +183,9 @@ export async function runFixPassFromReview(
   );
 
   const startCountBeforeFix = agentTracker.getStartCount();
-  const fixPass = queueFixPass(pi, ctx, reviewDetails, additionalContext, {
-    forceFollowUp: sentSteering,
-  });
-  await waitForPromptStartIfImmediate(agentTracker, startCountBeforeFix, fixPass.startsImmediately);
+  const fixStartsImmediately = ctx.isIdle();
+  queueFixPass(pi, ctx, reviewDetails, additionalContext);
+  await waitForPromptStartIfImmediate(agentTracker, startCountBeforeFix, fixStartsImmediately);
 
   const result = await fixPassFinished;
   if (!wasFixPassAborted(result)) {

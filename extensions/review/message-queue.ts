@@ -13,7 +13,6 @@ const WIDGET_KEY = "review-message-queue";
 const PREVIEW_MAX_LENGTH = 180;
 
 type QueueMode = "steer" | "followUp";
-type FlushOptions = { forceFollowUp?: boolean };
 type QueuedReviewMessage = {
   mode: QueueMode;
   text: string;
@@ -114,12 +113,12 @@ export function createReviewMessageQueue(pi: ExtensionAPI) {
     render(ctx);
   }
 
-  function flushSteering(ctx: ExtensionContext, options: FlushOptions = {}): boolean {
-    return flush(ctx, (message) => message.mode === "steer", options);
+  function flushSteering(ctx: ExtensionContext): boolean {
+    return flush(ctx, (message) => message.mode === "steer");
   }
 
-  function flushAll(ctx: ExtensionContext, options: FlushOptions = {}): boolean {
-    return flush(ctx, () => true, options);
+  function flushAll(ctx: ExtensionContext): boolean {
+    return flush(ctx, () => true);
   }
 
   function clear(ctx: ExtensionContext): void {
@@ -168,7 +167,6 @@ export function createReviewMessageQueue(pi: ExtensionAPI) {
   function flush(
     ctx: ExtensionContext,
     predicate: (message: QueuedReviewMessage) => boolean,
-    options: FlushOptions = {},
   ): boolean {
     const sessionKey = getReviewSessionKey(ctx);
     const state = states.get(sessionKey);
@@ -191,12 +189,7 @@ export function createReviewMessageQueue(pi: ExtensionAPI) {
       .join("\n\n");
     const images = selected.flatMap((message) => message.images ?? []);
     const content = images.length ? [{ type: "text" as const, text }, ...images] : text;
-    const deliveryMode = options.forceFollowUp ? "followUp" : selected[0]?.mode;
-    const delivery =
-      !options.forceFollowUp && ctx.isIdle() && !ctx.hasPendingMessages()
-        ? undefined
-        : { deliverAs: deliveryMode ?? "followUp" };
-    pi.sendUserMessage(content, delivery);
+    pi.sendUserMessage(content, { deliverAs: "followUp" });
     return true;
   }
 

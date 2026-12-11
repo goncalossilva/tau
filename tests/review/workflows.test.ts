@@ -1234,6 +1234,77 @@ describe("review", { concurrency: false }, () => {
     assert.deepEqual(app.report(), report, "fixing does not rewrite the persisted review worklist");
   });
 
+  test("delivers a fix after another extension wins prompt preflight", async () => {
+    const fixContext = "Keep the café open during repairs";
+    const tidePrompt = "Check tonight's tide before closing the café.";
+    const fixPreflight = deferred<string>();
+    const releaseFix = deferred<void>();
+    const tideStarted = deferred<void>();
+    const releaseTide = deferred<void>();
+    respond = () => submit([finding]);
+    app = await openReview(
+      directory,
+      cwd,
+      failures,
+      [assistantMessage("High tide is after closing."), assistantMessage("Expiry fixed.")],
+      undefined,
+      undefined,
+      undefined,
+      reviewModel,
+      {
+        tools: [],
+        extensions: [
+          (pi) => {
+            pi.on("input", async (event) => {
+              if (event.source !== "extension" || !event.text.includes(fixContext)) return;
+              fixPreflight.resolve(event.text);
+              await releaseFix.promise;
+            });
+            pi.registerCommand("check-tide", {
+              handler: async () => pi.sendUserMessage(tidePrompt),
+            });
+            pi.on("before_agent_start", async (event) => {
+              if (event.messageType !== "user" || event.prompt !== tidePrompt) return;
+              tideStarted.resolve();
+              await releaseTide.promise;
+            });
+          },
+        ],
+      },
+    );
+    await app.run("/review commit HEAD focus=general");
+
+    const queued = deferred<void>();
+    const unsubscribe = app.session.subscribe((event) => {
+      if (event.type === "queue_update") queued.resolve();
+    });
+    const fix = app.session.prompt(`/fix context="${fixContext}"`);
+    let fixPrompt: string;
+    try {
+      fixPrompt = await deadline(fixPreflight.promise, "fix input preflight");
+      assert.equal(app.session.isIdle, true);
+      await app.session.prompt("/check-tide");
+      await deadline(tideStarted.promise, "competing turn start");
+      releaseFix.resolve();
+      await deadline(queued.promise, "queued fix prompt");
+      assert.deepEqual(app.session.getSteeringMessages(), []);
+      assert.deepEqual(app.session.getFollowUpMessages(), [fixPrompt]);
+    } finally {
+      releaseFix.resolve();
+      releaseTide.resolve();
+      unsubscribe();
+      await deadline(fix, "fix completion");
+      await app.settle();
+    }
+
+    assert.equal(generations.length, 1, "the fix reuses the saved review");
+    assert.deepEqual(
+      app.mainRequests.map(({ context }) => contentText(context.messages.at(-1)!.content)),
+      [tidePrompt, fixPrompt],
+    );
+    assert.equal(app.session.pendingMessageCount, 0);
+  });
+
   for (const later of ["usage", "conversation", "context_edit"] as const) {
     test(`reopens a review followed by ${later} without looking past later context`, async () => {
       respond = () => submit([finding]);

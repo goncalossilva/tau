@@ -566,6 +566,43 @@ describe("Telegram extension launch and opt-out", { concurrency: false }, () => 
     });
   }
 
+  test("delivers an accepted Telegram message when a local prompt is starting", async () => {
+    const agentDir = getAgentDir();
+    const cwd = path.join(agentDir, "otter-workshop");
+    await mkdir(cwd, { recursive: true });
+    const daemon = substituteDaemonTransport(agentDir, failures);
+    resources = await createPiResources(cwd, agentDir, [
+      telegram,
+      scriptedProvider(fixtureModel, () => assistantMessage(reply)),
+    ]);
+    ({ session } = await createAgentSession({ ...resources, model: fixtureModel, tools: [] }));
+    await session.bindExtensions({ mode: "print", onError: (error) => failures.push(error) });
+    await session.prompt("/telegram pair");
+
+    const local = "Count the life jackets.";
+    const remote = "Telegram: Pack one for the otter.";
+    const run = session.prompt(local);
+    assert.ok(session.isIdle, "the local prompt is still in preflight");
+    daemon.send({
+      type: "inject",
+      id: "life-jacket",
+      text: remote,
+      sessionId: session.sessionId,
+      sessionFile: session.sessionFile,
+    });
+    await run;
+    await session.waitForIdle();
+
+    assert.deepEqual(
+      daemon.injectResults.map(({ id, status }) => [id, status]),
+      [["life-jacket", "accepted"]],
+    );
+    assert.deepEqual(
+      session.messages.filter((m) => m.role === "user").map((m) => contentText(m.content)),
+      [local, remote],
+    );
+  });
+
   for (const boundary of ["reload", "local input"] as const) {
     test(`explicitly rejects deferred window input on ${boundary} instead of discarding or replaying it`, async () => {
       const agentDir = getAgentDir();

@@ -56,7 +56,7 @@ function stopAndFlushReviewQueue(
   stopReviewQueue: () => void,
 ): void {
   stopReviewQueue();
-  reviewMessageQueue.flushAll(ctx, { forceFollowUp: true });
+  reviewMessageQueue.flushAll(ctx);
 }
 
 type BackgroundRunResult = { ok: true } | { ok: false; error: string };
