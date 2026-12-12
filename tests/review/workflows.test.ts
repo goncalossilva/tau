@@ -365,6 +365,52 @@ describe("review", { concurrency: false }, () => {
     await assert.rejects(readFile(marker), { code: "ENOENT" });
   });
 
+  test("clamps inherited native llama.cpp thinking against the refreshed catalog and retries at a supported level", async () => {
+    llama = await startLlamaRouter(directory, cwd, failures, (request) => {
+      if (request.chat_template_kwargs?.reasoning_effort === "xhigh") {
+        return {
+          error: {
+            code: "unsupported_reasoning",
+            param: "reasoning_effort",
+            message: "Reasoning level xhigh is not supported by this server.",
+          },
+        };
+      }
+      return { tool: "submit_review", payload: { findings: [] } };
+    });
+    const model = await llama.discover();
+    const selector = `${model.provider}/${model.id}`;
+    // The parent selected the same model when its catalog still offered high.
+    const staleModel = { ...model, thinkingLevelMap: { ...model.thinkingLevelMap, high: "high" } };
+    app = await openReview(
+      directory,
+      cwd,
+      failures,
+      [],
+      async () => [model],
+      undefined,
+      undefined,
+      staleModel,
+    );
+    app.session.setThinkingLevel("high");
+    assert.equal(app.session.thinkingLevel, "high");
+    await app.run("/review commit HEAD focus=general");
+
+    assert.deepEqual(
+      llama.requests.map(({ chat_template_kwargs }) => chat_template_kwargs),
+      [
+        { enable_thinking: true, reasoning_effort: "xhigh" },
+        { enable_thinking: true, reasoning_effort: "medium" },
+      ],
+      "the retry must skip unavailable high rather than letting Pi clamp it back to xhigh",
+    );
+    assert.ok(llama.requests.every(({ reasoning_effort }) => reasoning_effort === undefined));
+    const [lane] = app.report().details.execution!.lanes;
+    assert.equal(lane.requestedModel, `${selector}:high`);
+    assert.deepEqual(lane.executionModels, [`${selector}:xhigh`, `${selector}:medium`]);
+    assert.equal(lane.model, `${model.id}:medium`);
+  });
+
   test("runs every saved model against every saved focus with normalized defaults", async () => {
     const patterns = [`${reviewModel.provider}/${reviewModel.id}:off`, "octo*:high"];
     const focuses = ["general", "security"];
@@ -968,17 +1014,21 @@ describe("review", { concurrency: false }, () => {
     assert.equal(app.reports().length, 0, "the original round failure still propagates");
   });
 
-  test("retains null timing for lanes rejected before execution", async () => {
-    app = await openReview(directory, cwd, failures);
+  test("retains null timing when an explicit unsupported level is rejected before execution", async () => {
+    const model = { ...alternateReviewModel, thinkingLevelMap: { high: null, xhigh: "xhigh" } };
+    respond = () => submit([]);
+    app = await openReview(directory, cwd, failures, [], undefined, undefined, undefined, model);
     const end = app.nextEnd();
     await app.session.prompt(
-      `/review commit HEAD focus=general model=${reviewModel.provider}/${reviewModel.id}:high`,
+      `/review commit HEAD focus=general model=${model.provider}/${model.id}:high`,
     );
-    assert.equal((await deadline(end, "unsupported reasoning")).outcome, "failed");
+    const result = await deadline(end, "unsupported reasoning");
     await app.settle();
-    assert.equal(generations.length, 0);
+    assert.equal(children.length, 0, "explicit high must not start a child");
+    assert.equal(result.outcome, "failed");
     const report = app.reports().at(-1)!;
     assert.ok(report.type === "custom_message");
+    assert.match(String(report.content), /Reasoning level 'high' is not supported/);
     const details = report.details as { kind: string; execution: ReviewExecution };
     assert.equal(details.kind, "failure");
     assert.deepEqual(

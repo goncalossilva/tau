@@ -15,14 +15,20 @@ export type LlamaRequest = {
   model: string;
   messages: { role: string; content: string }[];
   tools?: { function: { name: string } }[];
+  chat_template_kwargs?: { enable_thinking?: boolean; reasoning_effort?: string };
+  reasoning_effort?: string;
 };
+
+type LlamaReply =
+  | { tool?: string; payload: unknown }
+  | { error: { code: string; param: string; message: string } };
 
 /** Only llama.cpp HTTP is synthetic. Native discovery, persisted catalog, auth and SSE parsing remain real. */
 export async function startLlamaRouter(
   directory: string,
   cwd: string,
   failures: unknown[],
-  respond: (request: LlamaRequest) => { tool?: string; payload: unknown },
+  respond: (request: LlamaRequest) => LlamaReply,
 ) {
   const requests: LlamaRequest[] = [];
   const server = createServer(async (request, response) => {
@@ -38,7 +44,12 @@ export async function startLlamaRouter(
       }
       if (request.method === "GET" && request.url === "/props?model=cafe-llama&autoload=false") {
         response.setHeader("Content-Type", "application/json");
-        response.end(JSON.stringify({ chat_template: "fixture" }));
+        response.end(
+          JSON.stringify({
+            chat_template: "fixture",
+            chat_template_caps: { reasoning_effort_levels: ["low", "medium", "xhigh"] },
+          }),
+        );
         return;
       }
       assert.equal(request.method, "POST");
@@ -49,6 +60,10 @@ export async function startLlamaRouter(
       assert.equal(body.model, "cafe-llama");
       requests.push(body);
       const reply = respond(body);
+      if ("error" in reply) {
+        response.writeHead(400, { "Content-Type": "application/json" }).end(JSON.stringify(reply));
+        return;
+      }
       response.setHeader("Content-Type", "text/event-stream");
       const delta = reply.tool
         ? {

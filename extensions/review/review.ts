@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import {
   keyText,
   type ExtensionCommandContext,
@@ -477,22 +478,14 @@ function formatThinkingFallbackError(
 }
 
 function getExplicitThinkingSupportError(attempt: FocusTaskAttempt): string | undefined {
-  if (attempt.model.thinkingSource !== "explicit" || !attempt.currentThinkingLevel)
-    return undefined;
+  const { currentThinkingLevel, providerCandidate } = attempt;
   if (
-    attempt.currentThinkingLevel !== "off" &&
-    attempt.providerCandidate.supportsThinking === false
+    attempt.model.thinkingSource === "explicit" &&
+    currentThinkingLevel &&
+    providerCandidate.catalogModel &&
+    !getSupportedThinkingLevels(providerCandidate.catalogModel).includes(currentThinkingLevel)
   ) {
-    return `Reasoning level '${attempt.currentThinkingLevel}' is not supported by this model.`;
-  }
-  if (attempt.currentThinkingLevel === "max" && attempt.providerCandidate.supportsMax === false) {
-    return "Reasoning level 'max' is not supported by this model.";
-  }
-  if (
-    attempt.currentThinkingLevel === "xhigh" &&
-    attempt.providerCandidate.supportsXhigh === false
-  ) {
-    return "Reasoning level 'xhigh' is not supported by this model.";
+    return `Reasoning level '${currentThinkingLevel}' is not supported by this model.`;
   }
   return undefined;
 }
@@ -701,7 +694,7 @@ function getFocusTaskThinkingLevels(
     return [currentThinkingLevel];
   }
 
-  return getFallbackThinkingLevels(currentThinkingLevel);
+  return getFallbackThinkingLevels(currentThinkingLevel, providerCandidate.catalogModel);
 }
 
 async function runFocusTaskForProviderCandidate(

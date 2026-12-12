@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog 2.0.0](https://keepachangelog.com/en/2.
 
 ### Fixed
 
+- `/review` uses the selected model’s supported thinking levels for inherited settings and retries, and rejects an unsupported explicit level instead of silently running at another level.
 - Let `/branch` and `/worktree switch` start from an empty session before Pi has created its storage directory. `/branch` launch and recovery commands preserve the selected Pi profile and session directory.
 - Preserve Telegram messages and Review fix prompts when a local prompt starts at the same time.
 - Paint the `/usage` dialog’s padding so the transcript no longer shows through at its edges.

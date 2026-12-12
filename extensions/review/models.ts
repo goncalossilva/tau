@@ -1,4 +1,9 @@
-import { getSupportedThinkingLevels, type Api, type Model } from "@earendil-works/pi-ai";
+import {
+  clampThinkingLevel,
+  getSupportedThinkingLevels,
+  type Api,
+  type Model,
+} from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { REVIEW_TASK_TIMEOUT_MS } from "./runner.js";
@@ -15,9 +20,7 @@ export type ReviewThinkingSource = "explicit" | "inherited";
 export type ResolvedReviewProviderCandidate = {
   modelArg?: string;
   baseModelArg?: string;
-  supportsThinking?: boolean;
-  supportsXhigh?: boolean;
-  supportsMax?: boolean;
+  catalogModel?: Model<Api>;
 };
 
 export type ResolvedReviewModel = {
@@ -69,26 +72,15 @@ function splitModelPatternThinkingSuffix(modelPattern: string): {
   return basePattern ? { basePattern, thinkingSuffix } : { basePattern: modelPattern };
 }
 
-function clampInheritedThinkingLevel(
-  thinkingLevel: ReviewThinkingLevel,
-  supportsThinking: boolean | undefined,
-  supportsXhighThinking: boolean | undefined,
-  supportsMaxThinking: boolean | undefined,
-): ReviewThinkingLevel {
-  if (supportsThinking === false) return "off";
-  if (thinkingLevel === "max" && supportsMaxThinking === false) {
-    return supportsXhighThinking === false ? "high" : "xhigh";
-  }
-  if (thinkingLevel === "xhigh" && supportsXhighThinking === false) return "high";
-  return thinkingLevel;
-}
-
 export function getFallbackThinkingLevels(
   thinkingLevel: ReviewThinkingLevel,
+  catalogModel: Model<Api> | undefined,
 ): ReviewThinkingLevel[] {
-  const requestedIndex = REVIEW_THINKING_LEVEL_ORDER.indexOf(thinkingLevel);
-  if (requestedIndex === -1) return [];
-  return REVIEW_THINKING_LEVEL_ORDER.slice(0, requestedIndex + 1).reverse();
+  const levels = catalogModel
+    ? getSupportedThinkingLevels(catalogModel)
+    : REVIEW_THINKING_LEVEL_ORDER;
+  const index = levels.indexOf(thinkingLevel);
+  return index < 0 ? [thinkingLevel] : levels.slice(0, index + 1).reverse();
 }
 
 function buildGlobRegExp(pattern: string): RegExp {
@@ -125,26 +117,10 @@ export function appendModelThinkingSuffix(
   return thinkingSuffix ? `${modelArg}:${thinkingSuffix}` : modelArg;
 }
 
-function createResolvedReviewProviderCandidate(options: {
-  modelArg?: string;
-  baseModelArg?: string;
-  supportsThinking?: boolean;
-  supportsXhigh?: boolean;
-  supportsMax?: boolean;
-}): ResolvedReviewProviderCandidate {
-  return {
-    modelArg: options.modelArg,
-    baseModelArg: options.baseModelArg,
-    supportsThinking: options.supportsThinking,
-    supportsXhigh: options.supportsXhigh,
-    supportsMax: options.supportsMax,
-  };
-}
-
 export function getResolvedReviewPrimaryProviderCandidate(
   model: ResolvedReviewModel,
 ): ResolvedReviewProviderCandidate {
-  return model.providerCandidates[0] ?? createResolvedReviewProviderCandidate({});
+  return model.providerCandidates[0] ?? {};
 }
 
 export function getResolvedReviewCurrentThinkingLevel(
@@ -152,13 +128,8 @@ export function getResolvedReviewCurrentThinkingLevel(
   providerCandidate: ResolvedReviewProviderCandidate,
 ): ReviewThinkingLevel | undefined {
   if (model.requestedThinkingLevel === undefined) return undefined;
-  return model.thinkingSource === "inherited"
-    ? clampInheritedThinkingLevel(
-        model.requestedThinkingLevel,
-        providerCandidate.supportsThinking,
-        providerCandidate.supportsXhigh,
-        providerCandidate.supportsMax,
-      )
+  return model.thinkingSource === "inherited" && providerCandidate.catalogModel
+    ? clampThinkingLevel(providerCandidate.catalogModel, model.requestedThinkingLevel)
     : model.requestedThinkingLevel;
 }
 
@@ -228,10 +199,7 @@ function createResolvedReviewModel(options: {
     modelPatternBase: options.modelPatternBase,
     thinkingSource: options.thinkingSource,
     requestedThinkingLevel: options.requestedThinkingLevel,
-    providerCandidates:
-      options.providerCandidates.length > 0
-        ? options.providerCandidates
-        : [createResolvedReviewProviderCandidate({})],
+    providerCandidates: options.providerCandidates.length > 0 ? options.providerCandidates : [{}],
   };
 }
 
@@ -374,13 +342,7 @@ function rankModelCandidatesByProviderAuth<T extends { id: string; provider: str
 function createResolvedReviewProviderCandidateFromModel(
   model: Model<Api>,
 ): ResolvedReviewProviderCandidate {
-  const supportedThinkingLevels = getSupportedThinkingLevels(model);
-  return createResolvedReviewProviderCandidate({
-    baseModelArg: `${model.provider}/${model.id}`,
-    supportsThinking: model.reasoning,
-    supportsXhigh: supportedThinkingLevels.includes("xhigh"),
-    supportsMax: supportedThinkingLevels.includes("max"),
-  });
+  return { baseModelArg: `${model.provider}/${model.id}`, catalogModel: model };
 }
 
 function getProviderFallbackModelKey(model: { id: string }): string {
@@ -547,7 +509,7 @@ export async function resolveModels(
         providerCandidates: [
           exactCandidate
             ? createResolvedReviewProviderCandidateFromModel(exactCandidate)
-            : createResolvedReviewProviderCandidate({ modelArg: modelPattern }),
+            : { modelArg: modelPattern },
         ],
       });
     }
@@ -566,7 +528,7 @@ export async function resolveModels(
       modelPatternBase: basePattern,
       thinkingSource,
       requestedThinkingLevel,
-      providerCandidates: [createResolvedReviewProviderCandidate({ modelArg: modelPattern })],
+      providerCandidates: [{ modelArg: modelPattern }],
     });
   };
 
@@ -575,8 +537,9 @@ export async function resolveModels(
   }
 
   const modelPatternBase = currentModelId ?? "default";
-  const baseModelArg =
-    currentModelId && currentProvider ? `${currentProvider}/${currentModelId}` : currentModelId;
+  const currentModel =
+    allModels.find((model) => model.provider === currentProvider && model.id === currentModelId) ??
+    ctx.model;
   return [
     createResolvedReviewModel({
       modelPattern: modelPatternBase,
@@ -584,16 +547,7 @@ export async function resolveModels(
       thinkingSource: "inherited",
       requestedThinkingLevel: currentThinkingLevel,
       providerCandidates: [
-        createResolvedReviewProviderCandidate({
-          baseModelArg,
-          supportsThinking: ctx.model?.reasoning,
-          supportsXhigh: ctx.model
-            ? getSupportedThinkingLevels(ctx.model).includes("xhigh")
-            : undefined,
-          supportsMax: ctx.model
-            ? getSupportedThinkingLevels(ctx.model).includes("max")
-            : undefined,
-        }),
+        currentModel ? createResolvedReviewProviderCandidateFromModel(currentModel) : {},
       ],
     }),
   ];

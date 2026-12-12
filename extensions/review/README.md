@@ -17,7 +17,7 @@ Create `review.json` in your Pi agent directory (normally `~/.pi/agent`, or `PI_
 }
 ```
 
-Use model IDs available in Pi’s `/model` picker.
+Use model IDs available in Pi’s `/model` picker. Review launches workers with `pi` from `PATH`; use the same Pi version as the parent session so they agree on model capabilities.
 
 - Both fields are optional: current model and all six focuses are the defaults. Model entries accept `:thinking` suffixes. `focuses`, when present, must be nonempty.
 - `models=...` and `focuses=...` override independently. Use `focuses=all` to override a saved subset. Every model runs every selected focus; per-model focus selection is not supported.
