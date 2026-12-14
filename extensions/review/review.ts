@@ -7,7 +7,7 @@ import {
   type ExtensionContext,
   type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
 import {
   buildAdditionalContextSection,
@@ -186,34 +186,56 @@ function createReviewProgress(
   };
   const progressTasks = new Map(tasks.map((task, index) => [task, state.tasks[index]!]));
 
+  let status = buildReviewProgressStatus(state);
   let requestRender: (() => void) | undefined;
+  let expansionOverride: boolean | undefined;
+  const toggleDetails = () => {
+    expansionOverride = !(expansionOverride ?? ctx.ui.getToolsExpanded());
+    requestRender?.();
+  };
+  const publishActivity = () =>
+    publishReviewActivity(pi, ctx, `review ${status.text}`, {
+      label: `review ${status.label}`,
+      onClick: toggleDetails,
+    });
+
   if (ctx.mode === "tui") {
     ctx.ui.setWidget(
       REVIEW_PROGRESS_WIDGET_KEY,
       (tui, theme) => {
         requestRender = () => tui.requestRender();
-        return new ReviewProgressComponent(
-          state,
-          theme,
-          () => ctx.ui.getToolsExpanded(),
-          () => publishReviewActivity(pi, ctx, `review ${buildReviewProgressStatus(state)}`),
-        );
+        let embedded = false;
+        return {
+          invalidate() {},
+          render(width) {
+            const global = ctx.ui.getToolsExpanded();
+            embedded = publishActivity() && !global;
+            // A local click lasts until the next global expansion change.
+            if (global === expansionOverride) expansionOverride = undefined;
+            const expanded = expansionOverride ?? global;
+            const lines = embedded ? [] : [renderProgressHeader(state, status.text, theme, width)];
+            if (expanded) lines.push(...buildReviewProgressRows(state, theme, width));
+            return lines;
+          },
+          handleMouse(event) {
+            if (embedded || event.y !== 0 || event.type !== "click" || event.button !== "left")
+              return;
+            toggleDetails();
+            return { handled: true };
+          },
+        };
       },
       { placement: "aboveEditor" },
     );
   }
   const render = () => {
     if (ctx.mode === "tui") {
-      publishReviewActivity(pi, ctx, `review ${buildReviewProgressStatus(state)}`);
+      publishActivity();
       requestRender?.();
     } else
-      ctx.ui.setWidget(
-        REVIEW_PROGRESS_WIDGET_KEY,
-        [`Review · ${buildReviewProgressStatus(state)}`],
-        {
-          placement: "aboveEditor",
-        },
-      );
+      ctx.ui.setWidget(REVIEW_PROGRESS_WIDGET_KEY, [`Review · ${status.text}`], {
+        placement: "aboveEditor",
+      });
   };
   const timer = setInterval(() => {
     state.frame = (state.frame + 1) % STATUS_SPINNER_FRAMES.length;
@@ -226,6 +248,7 @@ function createReviewProgress(
       const progressTask = progressTasks.get(task);
       if (!progressTask) return;
       progressTask.status = result.ok ? "success" : "failure";
+      status = buildReviewProgressStatus(state);
       render();
     },
     stop: () => {
@@ -236,54 +259,33 @@ function createReviewProgress(
   };
 }
 
-class ReviewProgressComponent implements Component {
-  constructor(
-    private state: ReviewProgressState,
-    private theme: ReviewTheme,
-    private isExpanded: () => boolean,
-    private publishActivity: () => boolean,
-  ) {}
-
-  invalidate(): void {}
-
-  render(width: number): string[] {
-    const handled = this.publishActivity();
-    if (!this.isExpanded() && handled) return [];
-    const hint = [formatDuration(Date.now() - this.state.startedAtMs), keyText("app.tools.expand")]
-      .filter(Boolean)
-      .join(" · ");
-    const header = renderReviewProgressHeader(
-      buildReviewProgressStatus(this.state),
-      this.theme,
-      width,
-      hint,
-    );
-    if (!this.isExpanded()) return [header];
-    return [
-      header,
-      ...buildReviewProgressRows(
-        groupReviewProgressTasks(this.state.tasks),
-        this.theme,
-        width,
-        getProgressSpinner(this.state),
-      ),
-    ];
-  }
+function renderProgressHeader(
+  state: ReviewProgressState,
+  text: string,
+  theme: ReviewTheme,
+  width: number,
+): string {
+  const hint = [formatDuration(Date.now() - state.startedAtMs), keyText("app.tools.expand")]
+    .filter(Boolean)
+    .join(" · ");
+  return renderReviewProgressHeader(text, theme, width, hint);
 }
 
-function buildReviewProgressStatus(state: ReviewProgressState): string {
-  const counts = countReviewProgressTasks(state.tasks);
-  const failedText = counts.failed > 0 ? ` · ${counts.failed} failed` : "";
-  return `${counts.finished}/${counts.total} complete${failedText}`;
+function buildReviewProgressStatus({ tasks }: ReviewProgressState) {
+  const finished = tasks.filter((task) => task.status !== "running").length;
+  const failed = tasks.filter((task) => task.status === "failure").length;
+  const label = `${finished}/${tasks.length} complete`;
+  return { label, text: failed ? `${label} · ${failed} failed` : label };
 }
 
 function buildReviewProgressRows(
-  groupedTasks: Map<string, ReviewProgressTask[]>,
+  state: ReviewProgressState,
   theme: ReviewTheme,
   width: number,
-  spinner: string,
 ): string[] {
+  const groupedTasks = groupReviewProgressTasks(state.tasks);
   const focuses = getReviewProgressFocuses(groupedTasks);
+  const spinner = STATUS_SPINNER_FRAMES[state.frame]!;
   const rowData = Array.from(groupedTasks, ([model, tasks]) => ({
     model,
     chips: focuses.map((focus) => {
@@ -345,23 +347,6 @@ function formatReviewProgressChip(
   }
 }
 
-function countReviewProgressTasks(tasks: ReviewProgressTask[]): {
-  total: number;
-  finished: number;
-  running: number;
-  failed: number;
-} {
-  const failed = tasks.filter((task) => task.status === "failure").length;
-  const succeeded = tasks.filter((task) => task.status === "success").length;
-  const finished = failed + succeeded;
-  return {
-    total: tasks.length,
-    finished,
-    running: tasks.length - finished,
-    failed,
-  };
-}
-
 function groupReviewProgressTasks(tasks: ReviewProgressTask[]): Map<string, ReviewProgressTask[]> {
   const grouped = new Map<string, ReviewProgressTask[]>();
   for (const task of tasks) {
@@ -370,10 +355,6 @@ function groupReviewProgressTasks(tasks: ReviewProgressTask[]): Map<string, Revi
     grouped.set(task.model, group);
   }
   return grouped;
-}
-
-function getProgressSpinner(state: ReviewProgressState): string {
-  return STATUS_SPINNER_FRAMES[state.frame % STATUS_SPINNER_FRAMES.length];
 }
 
 function padToWidth(value: string, width: number): string {

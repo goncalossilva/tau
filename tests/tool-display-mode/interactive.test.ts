@@ -139,7 +139,7 @@ describe("tool-display-mode InteractiveMode", { concurrency: false }, () => {
     });
   }
 
-  test("clicks only the visible subagent count in fullscreen mode", async () => {
+  test("routes fullscreen clicks independently to visible subagent and review counts", async () => {
     app = await openInteractive(cwd, failures, { tuiMode: "fullscreen" });
     const { ctx } = app;
     assert.equal(app.tui.mode, "fullscreen");
@@ -168,38 +168,46 @@ describe("tool-display-mode InteractiveMode", { concurrency: false }, () => {
     };
 
     const count = "2 subagents";
-    let clicks = 0;
+    const review = "review 1/3 complete";
+    const clicks: string[] = [];
     terminal.send(draft);
     await app.startParent();
     app.activity("subagent", `${count} · 1 awaiting approval`, {
       label: count,
-      onClick: () => clicks++,
+      onClick: () => clicks.push("subagent"),
     });
-    app.activity("review", "review 1/3");
+    app.activity("review", `${review} · 1 failed`, {
+      label: review,
+      onClick: () => clicks.push("review"),
+    });
 
     const target = position(count);
     for (const neighbor of [
       position("Working"),
       position(count, count.length),
       position("awaiting approval"),
-      position("review 1/3"),
+      position(review, review.length),
+      position("1 failed"),
     ]) {
       click(neighbor);
     }
-    assert.equal(clicks, 0, "neighboring text and punctuation are not interactive");
+    assert.deepEqual(clicks, [], "neighboring text and punctuation are not interactive");
     mouse(target, 0, "M");
     mouse({ ...target, x: target.x + 1 }, 32, "M");
     mouse(target, 0, "m");
-    assert.equal(clicks, 0, "a drag that returns to the count is not a click");
+    assert.deepEqual(clicks, [], "a drag that returns to the count is not a click");
 
     click(target);
-    assert.equal(clicks, 1, "one click during parent generation invokes the action once");
+    const reviewTarget = position(review, review.length - 1);
+    click(reviewTarget);
+    assert.deepEqual(clicks, ["subagent", "review"]);
     assertPreserved(false);
 
     ctx.ui.setToolsExpanded(true);
-    assert.doesNotMatch(screen().join("\n"), /subagents/);
+    assert.doesNotMatch(screen().join("\n"), /subagents|review/);
     click(target);
-    assert.equal(clicks, 1, "the former count position is not clickable while hidden");
+    click(reviewTarget);
+    assert.deepEqual(clicks, ["subagent", "review"], "hidden counts are not clickable");
     assertPreserved(true);
 
     ctx.ui.setToolsExpanded(false);
@@ -208,7 +216,16 @@ describe("tool-display-mode InteractiveMode", { concurrency: false }, () => {
     terminal.resize(30, 40);
     assert.doesNotMatch(screen().join("\n"), /awaiting approval/);
     click(position(count, count.length - 1));
-    assert.equal(clicks, 2, "the count remains clickable when the rest of the message is clipped");
+    app.activity("subagent");
+    click(position(review));
+    assert.deepEqual(
+      clicks,
+      ["subagent", "review", "subagent", "review"],
+      "clipped suffixes do not hide actions",
+    );
+    app.activity("review", "review deduplicating");
+    click(position("review"));
+    assert.equal(clicks.length, 4, "deduplication has no focus rows to toggle");
     assertPreserved(false);
   });
 

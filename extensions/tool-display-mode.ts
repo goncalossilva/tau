@@ -57,7 +57,7 @@ type WorkingIndicator = NonNullable<Parameters<CustomEditor["setWorkingStatusInd
 type ActivitySource = "subagent" | "review";
 type ActivityAction = { label: string; onClick: () => void };
 type Activity = { text: string; action?: ActivityAction };
-type ActivityState = Activity & { idle: boolean };
+type ActivityState = { text: string; idle: boolean; parts: Activity[] };
 
 type ToolDisplayModeConfig = {
   mode: Mode;
@@ -641,8 +641,9 @@ class ToolDisplayEditor implements EditorComponent, Focusable {
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     if (event.type === "click" && event.button === "left" && event.y === 0 && this.activityBorder) {
-      const action = this.getActivity()?.action;
-      if (action && hitsLabel(this.activityBorder, action.label, event.x)) {
+      const border = stripTerminalSequences(this.activityBorder);
+      for (const { action } of this.getActivity()?.parts ?? []) {
+        if (!action || !hitsLabel(border, action.label, event.x)) continue;
         action.onClick();
         return { handled: true };
       }
@@ -662,8 +663,7 @@ function isActivityAction(value: unknown, text: string): value is ActivityAction
 }
 
 // Use the rendered border, since Pi can clip the message or show only the spinner.
-function hitsLabel(line: string, label: string, column: number): boolean {
-  const text = stripTerminalSequences(line);
+function hitsLabel(text: string, label: string, column: number): boolean {
   const index = text.indexOf(label);
   if (index < 0) return false;
   const start = visibleWidth(text.slice(0, index));
@@ -704,9 +704,11 @@ export default function toolDisplayModeExtension(pi: ExtensionAPI): void {
       compacting
     )
       return undefined;
-    const subagent = activities.get("subagent");
-    const text = [subagent?.text, activities.get("review")?.text].filter(Boolean).join(", ");
-    return text ? { text, idle: context.isIdle(), action: subagent?.action } : undefined;
+    const parts = [activities.get("subagent"), activities.get("review")].filter(
+      (part) => part !== undefined,
+    );
+    if (!parts.length) return undefined;
+    return { text: parts.map((part) => part.text).join(", "), idle: context.isIdle(), parts };
   };
 
   const refreshEditorActivity = (): boolean => {

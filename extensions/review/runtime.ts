@@ -183,9 +183,16 @@ export function publishReviewActivity(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
   text: string | undefined,
+  action?: { label: string; onClick: () => void },
 ): boolean {
   if (ctx.mode !== "tui") return false;
-  const request = { sessionKey: getReviewSessionKey(ctx), source: "review", text, handled: false };
+  const request = {
+    sessionKey: getReviewSessionKey(ctx),
+    source: "review",
+    text,
+    action,
+    handled: false,
+  };
   pi.events.emit("tau:activity", request);
   return request.handled === true;
 }

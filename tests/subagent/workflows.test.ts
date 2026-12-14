@@ -61,6 +61,7 @@ import { scriptedProvider, type Generation } from "../helpers/provider.js";
 import { holdShellWork } from "../helpers/shell.js";
 import { deadline } from "../helpers/async.js";
 import { openSelector } from "../helpers/dialog.js";
+import { clickWidgetHeader } from "../helpers/interactive.js";
 import { approvalCommand, connectionCommand, parentModel, workerModel } from "./provider.js";
 
 const spawn = childProcess.spawn;
@@ -2143,24 +2144,7 @@ async function openParent(
         );
         return entries.length;
       },
-      clickHeader() {
-        const widget = widgets.get("subagent")!;
-        const lines = widget.render(160);
-        assert.match(stripVTControlCharacters(lines[0]), /^ Subagents/);
-        widget.handleMouse?.({
-          type: "click",
-          button: "left",
-          x: 1,
-          y: 0,
-          screenX: 1,
-          screenY: 0,
-          width: 160,
-          height: lines.length,
-          shift: false,
-          alt: false,
-          ctrl: false,
-        });
-      },
+      clickHeader: () => clickWidgetHeader(widgets.get("subagent")!, /^ Subagents/),
       press(data: string) {
         for (const listener of listeners) {
           const result = listener(data);

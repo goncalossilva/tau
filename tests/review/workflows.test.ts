@@ -56,6 +56,7 @@ import { scriptedProvider, type Generation } from "../helpers/provider.js";
 import { holdShellWork } from "../helpers/shell.js";
 import { deadline } from "../helpers/async.js";
 import { openSelector } from "../helpers/dialog.js";
+import { clickWidgetHeader } from "../helpers/interactive.js";
 
 const spawn = childProcess.spawn;
 const execFileSync = childProcess.execFileSync;
@@ -742,6 +743,7 @@ describe("review", { concurrency: false }, () => {
         assert.match(app!.view(), /^ Review · [\u2800-\u28ff] deduplicating/u);
         assert.equal(app!.lines().length, 1, "finalization uses the same compact heading");
         assert.match(app!.activity()!, /^review deduplicating/);
+        assert.equal(app!.activities.at(-1)?.action, undefined);
         app!.handleActivity(true);
         assert.deepEqual(app!.lines(), [], "deduplication participates in collapsed activity");
         app!.ui.setToolsExpanded(true);
@@ -1803,7 +1805,7 @@ describe("review", { concurrency: false }, () => {
     });
   }
 
-  test("keeps a quiet heading and aligned focus statuses readable at wide and narrow widths", async () => {
+  test("toggles Review details independently and keeps focus statuses readable", async () => {
     await writeFile(path.join(cwd, "new-ticket.txt"), "Review every angle of the café.\n");
     const focuses = ["general", "security", "reuse", "quality", "testing", "efficiency"];
     const replies = focuses.map(() => deferred<AssistantMessage>());
@@ -1830,17 +1832,14 @@ describe("review", { concurrency: false }, () => {
       assert.equal(app.activity(), "review 0/6 complete");
       app.handleActivity(true);
       assert.deepEqual(app.lines(), [], "only negotiated collapsed headings are hidden");
-      app.handleActivity(false);
-      assert.match(
-        app.view(),
-        /^ Review · 0\/6 complete/,
-        "nonembedding editors retain the header",
-      );
-      app.handleActivity(true);
-      app.ui.setToolsExpanded(true);
-      assert.equal(app.lines().length, 2, "wide reviews keep one row per model");
-      assert.match(app.view().split("\n")[1], /^   \S/);
-      const row = app.lines()[1];
+      const { action } = app.activities.at(-1)!;
+      assert.ok(action, "the composer count is clickable");
+      assert.equal(action.label, "review 0/6 complete");
+      action.onClick();
+      assert.equal(app.ui.getToolsExpanded(), false);
+      assert.equal(app.lines().length, 1, "the composer already displays the count");
+      assert.match(app.view(), /^   \S/);
+      const row = app.lines()[0];
       const spinner = stripVTControlCharacters(row).match(/[\u2800-\u28ff]/u)![0];
       assert.ok(row.includes(app.ui.theme.fg("accent", spinner)));
       assert.ok(row.includes(app.ui.theme.fg("text", "general")));
@@ -1857,18 +1856,37 @@ describe("review", { concurrency: false }, () => {
         stopReason: "error",
         errorMessage: "Fixture reviewer failed.",
       });
-      await app.waitForView((view) => view.includes("1/6 complete · 1 failed"));
+      await app.waitForView((view) => view.includes("✕"));
+      assert.equal(app.activity(), "review 1/6 complete · 1 failed");
       assert.ok(app.lines().some((line) => line.includes(app!.ui.theme.fg("error", "✕"))));
       replies[1].resolve(submit([]));
-      await app.waitForView((view) => view.includes("2/6 complete · 1 failed"));
+      await app.waitForView((view) => view.includes("✓"));
       assert.ok(app.lines().some((line) => line.includes(app!.ui.theme.fg("success", "✓"))));
-      app.ui.setToolsExpanded(false);
-      app.handleActivity(false);
-      assert.equal(app.lines().length, 1);
-      assert.match(app.view(), /^ Review · 2\/6 complete · 1 failed/);
-      app.handleActivity(true);
-      assert.deepEqual(app.lines(), []);
       assert.equal(app.activity(), "review 2/6 complete · 1 failed");
+      const { action: updatedAction } = app.activities.at(-1)!;
+      assert.ok(updatedAction);
+      assert.equal(updatedAction.label, "review 2/6 complete");
+      updatedAction.onClick();
+      assert.deepEqual(app.lines(), []);
+
+      app.handleActivity(false);
+      assert.match(app.view(), /^ Review · 2\/6 complete · 1 failed/);
+      app.clickReviewHeader();
+      assert.match(app.view(), /general/);
+      assert.equal(app.ui.getToolsExpanded(), false);
+
+      app.handleActivity(true);
+      app.ui.setToolsExpanded(true);
+      assert.match(app.view(), /general/);
+      app.ui.setToolsExpanded(false);
+      assert.deepEqual(app.lines(), [], "global collapse clears the local expansion");
+      app.ui.setToolsExpanded(true);
+      assert.equal(app.lines().length, 2, "wide reviews keep one row per model below the header");
+      assert.match(app.view(), /general/);
+      app.clickReviewHeader();
+      assert.equal(app.lines().length, 1, "only the header remains after hiding the rows");
+      assert.match(app.view(), /^ Review · 2\/6 complete · 1 failed/);
+      assert.equal(app.ui.getToolsExpanded(), true);
       assert.equal(app.press("\x1b"), true);
       const obsolete = app.confirmations.at(-1)!;
       for (const reply of replies.slice(2)) reply.resolve(submit([]));
@@ -2056,6 +2074,7 @@ describe("review", { concurrency: false }, () => {
         await app.session.prompt("/review commit HEAD focus=general");
         const signal = await deadline(ready.promise, "catalog refresh readiness");
         assert.equal(app.activity(), "review preparing");
+        assert.equal(app.activities.at(-1)?.action, undefined);
         assert.deepEqual(app.lines(), [], "preparation keeps its guard even without a header");
         app.ui.setToolsExpanded(true);
         assert.match(app.view(), /^ Review · preparing/);
@@ -2307,7 +2326,12 @@ async function openReview(
   const previousKeys = getKeybindings();
   const mainRequests: Generation[] = [];
   const notifications: { message: string; type?: string }[] = [];
-  const activities: { sessionKey: string; source: string; text?: string }[] = [];
+  const activities: {
+    sessionKey: string;
+    source: string;
+    text?: string;
+    action?: { label: string; onClick: () => void };
+  }[] = [];
   let activityHandled = false;
   const listeners = new Set<TerminalInputHandler>();
   const ends: { outcome: string }[] = [];
@@ -2544,6 +2568,7 @@ async function openReview(
         );
         return { content: entry.content as string, details: entry.details as ReviewMessageDetails };
       },
+      clickReviewHeader: () => clickWidgetHeader(widgets.get("review-progress")!, /^ Review · /),
       press(data: string) {
         for (const listener of listeners) {
           const result = listener(data);

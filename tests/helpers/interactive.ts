@@ -11,7 +11,7 @@ import {
   type ExtensionContext,
   type ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
-import type { OverlayHandle, TUI } from "@earendil-works/pi-tui";
+import type { Component, OverlayHandle, TUI } from "@earendil-works/pi-tui";
 import { deadline } from "./async.js";
 import { type createPiResources, fixtureModel } from "./pi.js";
 
@@ -88,6 +88,26 @@ export function captureTerminal(columns: number, rows: number) {
       }
     },
   };
+}
+
+/** Deliver a normalized left click to a progress widget without running a fullscreen terminal. */
+export function clickWidgetHeader(widget: Component, heading: RegExp) {
+  const width = 160;
+  const lines = widget.render(width);
+  assert.match(stripVTControlCharacters(lines[0] ?? ""), heading);
+  widget.handleMouse?.({
+    type: "click",
+    button: "left",
+    x: 1,
+    y: 0,
+    screenX: 1,
+    screenY: 0,
+    width,
+    height: lines.length,
+    shift: false,
+    alt: false,
+    ctrl: false,
+  });
 }
 
 /** Capture public session context, TUI and real overlay handles without inspecting host internals. */
