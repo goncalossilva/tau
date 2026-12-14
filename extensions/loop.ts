@@ -617,10 +617,10 @@ export default function loopExtension(pi: ExtensionAPI): void {
 
   pi.on("session_before_compact", async (event, ctx) => {
     if (!loopState.active || !loopState.mode || !ctx.model) return;
-    const instructionParts = [
-      event.customInstructions,
-      getCompactionInstructions(loopState.mode, loopState.condition),
-    ]
+    const request = { session: ctx.sessionManager, instructions: "", handled: false };
+    pi.events.emit("tau:compaction", request);
+    if (request.handled) return;
+    const instructionParts = [event.customInstructions, request.instructions]
       .filter(Boolean)
       .join("\n\n");
 
@@ -659,7 +659,17 @@ export default function loopExtension(pi: ExtensionAPI): void {
     if (generation === loopGeneration) startSummary(ctx);
   }
 
-  pi.on("session_start", (_event, ctx) => restoreLoopState(ctx));
+  pi.on("session_start", (_event, ctx) => {
+    // Contribute the same instructions whether Compaction or Loop owns the summary.
+    const session = ctx.sessionManager;
+    pi.events.on("tau:compaction", (data) => {
+      const request = data as { session: typeof session; instructions: string };
+      if (request?.session === session && loopState.active && loopState.mode) {
+        request.instructions = getCompactionInstructions(loopState.mode, loopState.condition);
+      }
+    });
+    return restoreLoopState(ctx);
+  });
 
   pi.on("session_tree", (_event, ctx) => restoreLoopState(ctx));
 

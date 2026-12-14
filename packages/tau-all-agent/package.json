@@ -56,6 +56,7 @@
       "../../extensions/branch-term/index.ts",
       "../../extensions/btw.ts",
       "../../extensions/caffeinate/index.ts",
+      "../../extensions/compaction.ts",
       "../../extensions/ghostty.ts",
       "../../extensions/git-diff-stats.ts",
       "../../extensions/git-pr-status.ts",

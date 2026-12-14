@@ -39,6 +39,7 @@ Check out [goncalossilva/.agents](https://github.com/goncalossilva/.agents) for 
 | `branch-term`                                 | `/branch`            |   ✓    |  ✓  | Fork the selected Pi conversation for a separate terminal or tmux pane.                                                   |
 | `btw`                                         | `/btw`               |   ✓    |  ✓  | Run a one-off side request with read-only tools and no context persistence.                                               |
 | `caffeinate`                                  | —                    |   ✓    |  ✓  | Prevent system sleep while the agent runs.                                                                                |
+| `compaction`                                  | —                    |   ✓    |  ✓  | Choose a model, thinking level, or transport for manual and automatic compaction.                                         |
 | `ghostty`                                     | —                    |   ✓    |  ✓  | Ghostty tab title enhancements while the agent is working, waiting, or idle.                                              |
 | `git-diff-stats`                              | —                    |   ✓    |  ✓  | Status bar diff stats for local changes in the current repo.                                                              |
 | `git-pr-status`                               | —                    |   ✓    |  ✓  | Status bar PR number and link for the current branch.                                                                     |
@@ -65,6 +66,26 @@ Open `/loop` to choose a preset. While a loop is active, choose **Stop looping**
 While Review or Subagent work is active, **Esc** retains its separate **“Cancel all ongoing work?”** prompt. **Enter** confirms cancellation. **Esc** again or **No** keeps the work running. One confirmation covers both extensions and the parent agent. Session cleanup remains unconditional. To stop only the loop in that case, use the `/loop` menu.
 
 After confirmed cancellation, Review retains queued text and images for your next message instead of restarting the agent automatically.
+
+### Compaction
+
+To override how Pi summarizes conversations, create `compaction.json` in your Pi agent directory (normally `~/.pi/agent`):
+
+```json
+{
+  "model": "openai-codex/gpt-6.2-sol",
+  "thinking": "low",
+  "transport": "sse"
+}
+```
+
+All fields are optional:
+
+- `model`: Exact `provider/model` ID. Defaults to the conversation model.
+- `thinking`: A supported thinking level, including `off` where available. Defaults to the session level adjusted to what the selected model supports.
+- `transport`: `auto`, `sse`, `websocket`, or `websocket-cached` for providers that support it. Use just `{ "transport": "sse" }` to avoid WebSockets for Codex summaries without changing normal requests.
+
+Tau reads the file on each `/compact` or automatic compaction. A missing file or `{}` leaves Pi's defaults unchanged. Invalid settings or a failed summary trigger a warning and fall back to Pi's default compaction without the overrides.
 
 ## Skills
 
@@ -121,6 +142,7 @@ Some extensions and skills were inspired by prior work from other agent setups a
 - @mitsuhiko for `answer`, `btw`, `loop`, `openscad`, `sentry`, `update-changelog`, and `web-design`
 - @badlogic for `sandbox` and `browser-tools`
 - @mjakl for `stash`
+- @aalexren for [pi-compaction-control](https://github.com/aalexren/pi-compaction-control), which inspired `compaction`
 
 ## License
 

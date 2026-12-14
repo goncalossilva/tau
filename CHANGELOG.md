@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog 2.0.0](https://keepachangelog.com/en/2.
 
 ### Added
 
+- Set the model, thinking level, or transport for manual and automatic compaction in `compaction.json` without changing normal conversation requests.
 - Click the subagent count or Review progress in fullscreen mode to show or hide each set of details independently of other tool output.
 - Preserve monotonic per-lane Review timings and terminal execution identities in native sessions and exports, including failed and cancelled lanes.
 

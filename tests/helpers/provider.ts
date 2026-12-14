@@ -4,11 +4,18 @@ import {
   type AssistantMessage,
   type TranscriptContext,
   type Model,
+  type ThinkingLevel,
+  type Transport,
 } from "@earendil-works/pi-ai";
 import type { ExtensionFactory, ProviderConfig } from "@earendil-works/pi-coding-agent";
 import { assistantMessage } from "./pi.js";
 
-export type Generation = { model: Model<string>; context: TranscriptContext };
+export type Generation = {
+  model: Model<string>;
+  context: TranscriptContext;
+  reasoning?: ThinkingLevel;
+  transport?: Transport;
+};
 
 /** Replace generation only; Pi still owns context building, tools, queues and termination. */
 export function scriptedProvider(
@@ -31,7 +38,15 @@ export function scriptedProvider(
         void (async () => {
           let message: AssistantMessage;
           try {
-            message = await reply({ model, context: structuredClone(context) }, options?.signal);
+            message = await reply(
+              {
+                model,
+                context: structuredClone(context),
+                reasoning: options?.reasoning,
+                transport: options?.transport,
+              },
+              options?.signal,
+            );
           } catch (error) {
             message = {
               ...assistantMessage(""),
