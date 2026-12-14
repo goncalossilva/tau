@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog 2.0.0](https://keepachangelog.com/en/2.
 
 ### Added
 
-- Choose a model, thinking level, or transport for manual and automatic compaction. To use SSE for Codex summaries without changing normal requests, put `{ "transport": "sse" }` in [`compaction.json`](README.md#compaction).
+- Choose a model, thinking level, or transport for [compaction](README.md#compaction).
 - Click the subagent count or Review progress in fullscreen mode to show or hide each set of details independently of other tool output.
 - See how long each Review model and focus ran in saved sessions and HTML exports, including failed and cancelled reviews. ([#23](https://github.com/goncalossilva/tau/pull/23))
 

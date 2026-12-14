@@ -39,7 +39,7 @@ Check out [goncalossilva/.agents](https://github.com/goncalossilva/.agents) for 
 | `branch-term`                                 | `/branch`            |   ✓    |  ✓  | Fork the selected Pi conversation for a separate terminal or tmux pane.                                                   |
 | `btw`                                         | `/btw`               |   ✓    |  ✓  | Run a one-off side request with read-only tools and no context persistence.                                               |
 | `caffeinate`                                  | —                    |   ✓    |  ✓  | Prevent system sleep while the agent runs.                                                                                |
-| `compaction`                                  | —                    |   ✓    |  ✓  | Choose a model, thinking level, or transport for manual and automatic compaction.                                         |
+| `compaction`                                  | —                    |   ✓    |  ✓  | Choose a model, thinking level, or transport for compaction.                                                              |
 | `ghostty`                                     | —                    |   ✓    |  ✓  | Ghostty tab title enhancements while the agent is working, waiting, or idle.                                              |
 | `git-diff-stats`                              | —                    |   ✓    |  ✓  | Status bar diff stats for local changes in the current repo.                                                              |
 | `git-pr-status`                               | —                    |   ✓    |  ✓  | Status bar PR number and link for the current branch.                                                                     |
@@ -142,7 +142,7 @@ Some extensions and skills were inspired by prior work from other agent setups a
 - @mitsuhiko for `answer`, `btw`, `loop`, `openscad`, `sentry`, `update-changelog`, and `web-design`
 - @badlogic for `sandbox` and `browser-tools`
 - @mjakl for `stash`
-- @aalexren for [pi-compaction-control](https://github.com/aalexren/pi-compaction-control), which inspired `compaction`
+- @aalexren for `compaction`
 
 ## License
 
