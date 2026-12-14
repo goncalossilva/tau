@@ -12,7 +12,12 @@ import {
   type ExtensionContext,
   type ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences, type TUI, visibleWidth } from "@earendil-works/pi-tui";
+import {
+  stripTerminalSequences,
+  type TUI,
+  type TuiAltScreen,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
 import toolDisplayMode from "../../extensions/tool-display-mode.js";
 import { deadline } from "../helpers/async.js";
 import { captureTerminal, rejectInteractiveExternalWork } from "../helpers/interactive.js";
@@ -23,6 +28,7 @@ type ActivityPacket = {
   sessionKey: string;
   source: "subagent" | "review";
   text?: string;
+  action?: { label: string; onClick: () => void };
   handled?: boolean;
 };
 const draft = "ink";
@@ -132,6 +138,79 @@ describe("tool-display-mode InteractiveMode", { concurrency: false }, () => {
       assert.equal(terminal.started, false);
     });
   }
+
+  test("clicks only the visible subagent count in fullscreen mode", async () => {
+    app = await openInteractive(cwd, failures, { tuiMode: "fullscreen" });
+    const { ctx } = app;
+    assert.equal(app.tui.mode, "fullscreen");
+    const tui = app.tui as TuiAltScreen;
+    tui.setCopyOnSelect(false);
+    const screen = () => {
+      tui.renderNow();
+      return tui.getScreenLines().map(stripTerminalSequences);
+    };
+    const position = (text: string, offset = 0) => {
+      const lines = screen();
+      const row = lines.findIndex((line) => line.includes(text));
+      assert.ok(row >= 0, `expected ${text} on screen`);
+      const prefix = lines[row].slice(0, lines[row].indexOf(text) + offset);
+      return { x: visibleWidth(prefix) + 1, y: row + 1 };
+    };
+    const mouse = ({ x, y }: ReturnType<typeof position>, button: number, phase: "M" | "m") =>
+      terminal.send(`\x1b[<${button};${x};${y}${phase}`);
+    const click = (point: ReturnType<typeof position>) => {
+      mouse(point, 0, "M");
+      mouse(point, 0, "m");
+    };
+    const assertPreserved = (toolsExpanded: boolean) => {
+      assert.equal(ctx.ui.getEditorText(), draft);
+      assert.equal(ctx.ui.getToolsExpanded(), toolsExpanded, "global tool display is unchanged");
+    };
+
+    const count = "2 subagents";
+    let clicks = 0;
+    terminal.send(draft);
+    await app.startParent();
+    app.activity("subagent", `${count} · 1 awaiting approval`, {
+      label: count,
+      onClick: () => clicks++,
+    });
+    app.activity("review", "review 1/3");
+
+    const target = position(count);
+    for (const neighbor of [
+      position("Working"),
+      position(count, count.length),
+      position("awaiting approval"),
+      position("review 1/3"),
+    ]) {
+      click(neighbor);
+    }
+    assert.equal(clicks, 0, "neighboring text and punctuation are not interactive");
+    mouse(target, 0, "M");
+    mouse({ ...target, x: target.x + 1 }, 32, "M");
+    mouse(target, 0, "m");
+    assert.equal(clicks, 0, "a drag that returns to the count is not a click");
+
+    click(target);
+    assert.equal(clicks, 1, "one click during parent generation invokes the action once");
+    assertPreserved(false);
+
+    ctx.ui.setToolsExpanded(true);
+    assert.doesNotMatch(screen().join("\n"), /subagents/);
+    click(target);
+    assert.equal(clicks, 1, "the former count position is not clickable while hidden");
+    assertPreserved(true);
+
+    ctx.ui.setToolsExpanded(false);
+    await app.finishParent();
+    assert.equal(ctx.isIdle(), true);
+    terminal.resize(30, 40);
+    assert.doesNotMatch(screen().join("\n"), /awaiting approval/);
+    click(position(count, count.length - 1));
+    assert.equal(clicks, 2, "the count remains clickable when the rest of the message is clipped");
+    assertPreserved(false);
+  });
 
   test("keeps native retry ahead of child activity until cancellation", async () => {
     let requests = 0;
@@ -345,11 +424,12 @@ async function openInteractive(
         release.resolve();
         await deadline(prompt!, "parent settlement");
       },
-      activity(source: ActivityPacket["source"], text?: string) {
+      activity(source: ActivityPacket["source"], text?: string, action?: ActivityPacket["action"]) {
         const packet: ActivityPacket = {
           sessionKey: session.sessionFile ?? `session:${session.sessionId}`,
           source,
           text,
+          action,
         };
         events.emit("tau:activity", packet);
         return packet;

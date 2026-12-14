@@ -164,7 +164,8 @@ export default function subagentExtension(pi: ExtensionAPI): void {
   let closed = false;
   let frame = 0;
   let running = 0;
-  let activityText: string | undefined;
+  let activity: { text: string; action: { label: string; onClick: () => void } } | undefined;
+  let expansionOverride: boolean | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
   let requestRender: (() => void) | undefined;
   let interrupt: ReturnType<typeof createInterruptGuard> | undefined;
@@ -312,19 +313,26 @@ export default function subagentExtension(pi: ExtensionAPI): void {
             () => permissions.active,
           );
           requestRender = () => tui.requestRender();
+          let embedded = false;
           return {
             invalidate() {},
             render(width) {
-              const handled = publishActivity();
-              if (!ctx.ui.getToolsExpanded() && handled) return [];
-              return renderProgress(
-                [...children.values()].filter((child) => child.working || child.visible),
-                running,
-                frame,
-                ctx.ui.getToolsExpanded(),
-                theme,
-                width,
+              embedded = publishActivity() && running > 0 && !ctx.ui.getToolsExpanded();
+              const expanded = detailsExpanded();
+              if (!expanded && (embedded || !running)) return [];
+              const visible = [...children.values()].filter(
+                (child) => child.working || child.visible,
               );
+              if (!visible.length) return [];
+              const lines = embedded ? [] : [renderHeader(running, theme, width)];
+              if (expanded) lines.push(...renderRows(visible, frame, theme, width));
+              return lines;
+            },
+            handleMouse(event) {
+              if (embedded || event.y !== 0 || event.type !== "click" || event.button !== "left")
+                return;
+              toggleDetails();
+              return { handled: true };
             },
           };
         },
@@ -724,12 +732,14 @@ export default function subagentExtension(pi: ExtensionAPI): void {
     if (directory) await rm(await directory, { recursive: true, force: true });
     if (context?.mode === "tui") context.ui.setWidget("subagent", undefined);
     running = 0;
+    expansionOverride = undefined;
     requestRender = undefined;
     context = undefined;
   }
 
   function update(): void {
-    const nextRunning = [...children.values()].filter((child) => child.working).length;
+    const all = [...children.values()];
+    const nextRunning = all.filter((child) => child.working).length;
     const countChanged = nextRunning !== running;
     const activityChanged = Boolean(nextRunning) !== Boolean(running);
     running = nextRunning;
@@ -740,28 +750,40 @@ export default function subagentExtension(pi: ExtensionAPI): void {
           `session:${context.sessionManager.getSessionId()}`,
       });
     }
-    const waiting = [...children.values()].filter(
+    const waiting = all.filter(
       (child) =>
         child.working && !child.controller.signal.aborted && child.state === "waiting for approval",
     ).length;
-    const text = running
-      ? `${running} subagent${running === 1 ? "" : "s"}${waiting ? ` · ${waiting} awaiting approval` : ""}`
-      : undefined;
-    const textChanged = text !== activityText;
-    activityText = text;
+    const label = `${running} subagent${running === 1 ? "" : "s"}`;
+    const text = running ? label + (waiting ? ` · ${waiting} awaiting approval` : "") : undefined;
+    const textChanged = text !== activity?.text;
+    activity = text ? { text, action: { label, onClick: toggleDetails } } : undefined;
     publishActivity();
     interrupt?.refresh();
     if (closed || context?.mode !== "tui") return;
     if (running && !timer)
       timer = setInterval(() => {
         frame = (frame + 1) % FRAMES.length;
-        if (context?.ui.getToolsExpanded()) requestRender?.();
+        if (detailsExpanded()) requestRender?.();
       }, 80);
     if (!running) {
       clearInterval(timer);
       timer = undefined;
     }
-    if (countChanged || textChanged || context.ui.getToolsExpanded()) requestRender?.();
+    if (countChanged || textChanged || detailsExpanded()) requestRender?.();
+    if (!running && !all.some((child) => child.visible)) expansionOverride = undefined;
+  }
+
+  function detailsExpanded(): boolean {
+    const global = context?.ui.getToolsExpanded() ?? false;
+    // Like a tool row, follow the next global expansion change after a local click.
+    if (global === expansionOverride) expansionOverride = undefined;
+    return expansionOverride ?? global;
+  }
+
+  function toggleDetails(): void {
+    expansionOverride = !detailsExpanded();
+    requestRender?.();
   }
 
   function publishActivity(): boolean {
@@ -771,7 +793,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
         context.sessionManager.getSessionFile() ??
         `session:${context.sessionManager.getSessionId()}`,
       source: "subagent",
-      text: activityText,
+      ...activity,
       handled: false,
     };
     pi.events.emit("tau:activity", request);
@@ -784,25 +806,18 @@ export default function subagentExtension(pi: ExtensionAPI): void {
   }
 }
 
-function renderProgress(
-  children: Child[],
-  running: number,
-  frame: number,
-  expanded: boolean,
-  theme: Theme,
-  width: number,
-): string[] {
-  if (!children.length || (!expanded && !running)) return [];
+function renderHeader(running: number, theme: Theme, width: number): string {
   const label = `Subagents${running ? ` · ${running} running` : ""}`;
   const hint = keyText("app.tools.expand");
   const innerWidth = Math.max(0, width - 2);
   const gap = innerWidth - visibleWidth(label) - visibleWidth(hint);
-  const header = truncateToWidth(
+  return truncateToWidth(
     ` ${theme.fg("muted", truncateToWidth(label, innerWidth))}${hint && gap >= 2 ? " ".repeat(gap) + theme.fg("dim", hint) : ""}`,
     width,
   );
-  if (!expanded) return [header];
+}
 
+function renderRows(children: Child[], frame: number, theme: Theme, width: number): string[] {
   const idWidth = Math.max(...children.map((child) => visibleWidth(child.id)));
   const contentWidth = Math.max(0, width - idWidth - 8);
   const goalWidth = Math.min(
@@ -810,7 +825,7 @@ function renderProgress(
     Math.max(...children.map((child) => visibleWidth(child.goal))),
   );
   const metadataWidth = Math.max(0, contentWidth - goalWidth - 2);
-  const rows = children.map((child) => {
+  return children.map((child) => {
     const waiting = child.state === "waiting for approval";
     const icon = child.working
       ? waiting
@@ -841,7 +856,6 @@ function renderProgress(
       width,
     );
   });
-  return [header, ...rows];
 }
 
 function oneLine(text: string): string {

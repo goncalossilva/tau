@@ -17,6 +17,7 @@ import {
 import {
   Container,
   Loader,
+  stripTerminalSequences,
   Text,
   truncateToWidth,
   visibleWidth,
@@ -54,7 +55,9 @@ type JsonObject = Record<string, unknown>;
 type EditorFactory = NonNullable<ReturnType<ExtensionContext["ui"]["getEditorComponent"]>>;
 type WorkingIndicator = NonNullable<Parameters<CustomEditor["setWorkingStatusIndicator"]>[0]>;
 type ActivitySource = "subagent" | "review";
-type ActivityState = { text: string; idle: boolean };
+type ActivityAction = { label: string; onClick: () => void };
+type Activity = { text: string; action?: ActivityAction };
+type ActivityState = Activity & { idle: boolean };
 
 type ToolDisplayModeConfig = {
   mode: Mode;
@@ -435,6 +438,7 @@ class ToolDisplayEditor implements EditorComponent, Focusable {
   private backgroundIndicator: BackgroundWorkingIndicator | undefined;
   private backgroundMessage: string | undefined;
   private workingMessage: string | undefined;
+  private activityBorder: string | undefined;
 
   constructor(
     private readonly base: EditorComponent,
@@ -615,8 +619,10 @@ class ToolDisplayEditor implements EditorComponent, Focusable {
   }
 
   render(width: number): readonly string[] {
-    this.refreshActivity();
-    return this.base.render(width);
+    const embedded = this.refreshActivity();
+    const lines = this.base.render(width);
+    this.activityBorder = embedded ? lines[0] : undefined;
+    return lines;
   }
 
   invalidate(): void {
@@ -634,8 +640,34 @@ class ToolDisplayEditor implements EditorComponent, Focusable {
   }
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    if (event.type === "click" && event.button === "left" && event.y === 0 && this.activityBorder) {
+      const action = this.getActivity()?.action;
+      if (action && hitsLabel(this.activityBorder, action.label, event.x)) {
+        action.onClick();
+        return { handled: true };
+      }
+    }
     return this.base.handleMouse?.(event);
   }
+}
+
+function isActivityAction(value: unknown, text: string): value is ActivityAction {
+  return (
+    isObject(value) &&
+    typeof value.label === "string" &&
+    value.label.length > 0 &&
+    text.startsWith(value.label) &&
+    typeof value.onClick === "function"
+  );
+}
+
+// Use the rendered border, since Pi can clip the message or show only the spinner.
+function hitsLabel(line: string, label: string, column: number): boolean {
+  const text = stripTerminalSequences(line);
+  const index = text.indexOf(label);
+  if (index < 0) return false;
+  const start = visibleWidth(text.slice(0, index));
+  return column >= start && column < start + visibleWidth(label);
 }
 
 export default function toolDisplayModeExtension(pi: ExtensionAPI): void {
@@ -649,7 +681,7 @@ export default function toolDisplayModeExtension(pi: ExtensionAPI): void {
   let requestRender: (() => void) | undefined;
   let promptActive = false;
   let compacting = false;
-  const activities = new Map<ActivitySource, string>();
+  const activities = new Map<ActivitySource, Activity>();
 
   pi.registerToolRenderer((name, next) => {
     const renderers = next();
@@ -672,8 +704,9 @@ export default function toolDisplayModeExtension(pi: ExtensionAPI): void {
       compacting
     )
       return undefined;
-    const text = [activities.get("subagent"), activities.get("review")].filter(Boolean).join(", ");
-    return text ? { text, idle: context.isIdle() } : undefined;
+    const subagent = activities.get("subagent");
+    const text = [subagent?.text, activities.get("review")?.text].filter(Boolean).join(", ");
+    return text ? { text, idle: context.isIdle(), action: subagent?.action } : undefined;
   };
 
   const refreshEditorActivity = (): boolean => {
@@ -697,9 +730,11 @@ export default function toolDisplayModeExtension(pi: ExtensionAPI): void {
       typeof data.text === "string"
         ? stripVTControlCharacters(data.text).replace(/\s+/g, " ").trim()
         : undefined;
-    const changed = activities.get(data.source) !== (text || undefined);
-    if (text) activities.set(data.source, text);
-    else activities.delete(data.source);
+    const changed = activities.get(data.source)?.text !== (text || undefined);
+    if (text) {
+      const action = isActivityAction(data.action, text) ? data.action : undefined;
+      activities.set(data.source, { text, action });
+    } else activities.delete(data.source);
     data.handled = refreshEditorActivity();
     if (changed) requestRender?.();
   });

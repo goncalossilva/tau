@@ -511,6 +511,50 @@ describe("subagent", { concurrency: false }, () => {
     await assert.rejects(access(fullPath), { code: "ENOENT" });
   });
 
+  test("toggles the current subagent details without changing global tool expansion", async () => {
+    app = await openParent(cwd, failures);
+    app.handleActivity(true);
+    await app.run({ action: "start", goal: "Count cookies", prompt: "Count the tray." });
+    const child = await generations.next();
+    const ui = app.session.extensionRunner.getUIContext();
+    const { action } = app.activities.at(-1)!;
+    assert.ok(action);
+    assert.equal(action.label, "1 subagent");
+    action.onClick();
+    assert.match(app.view(), /alpha.*Count cookies.*test\/reply.*high/);
+    assert.equal(app.lines().length, 1, "the composer already displays the count");
+    assert.equal(ui.getToolsExpanded(), false);
+    action.onClick();
+    assert.equal(app.view(), "");
+
+    action.onClick();
+    app.press("\x0f");
+    assert.match(app.view(), /Subagents · 1 running.*\n.*Count cookies/);
+    app.press("\x0f");
+    assert.equal(app.view(), "", "global collapse clears the local expansion");
+
+    app.press("\x0f");
+    app.clickHeader();
+    assert.match(app.view(), /Subagents · 1 running/);
+    assert.doesNotMatch(app.view(), /Count cookies/);
+    assert.equal(ui.getToolsExpanded(), true);
+    app.press("\x0f");
+    app.handleActivity(false);
+    app.clickHeader();
+    assert.match(app.view(), /Count cookies/);
+    assert.equal(ui.getToolsExpanded(), false);
+
+    app.handleActivity(true);
+    child.reply(assistantMessage("One dozen."));
+    await app.reports.next();
+    await app.session.waitForIdle();
+    assert.match(app.view(), /✓ alpha.*Count cookies/);
+    await app.session.prompt("Start a fresh batch.", { source: "interactive" });
+    await app.run({ action: "steer", id: "alpha", message: "Count the next tray." });
+    await generations.next();
+    assert.equal(app.view(), "", "a fresh batch starts collapsed");
+  });
+
   for (const [action, answer] of [
     ["status", "There are twelve lime cookies."],
     ["stop", "There are twelve lime cookies."],
@@ -1733,7 +1777,12 @@ async function openParent(
   }
   const titles: string[] = [];
   const workEvents: string[] = [];
-  const activities: { sessionKey: string; source: string; text?: string }[] = [];
+  const activities: {
+    sessionKey: string;
+    source: string;
+    text?: string;
+    action?: { label: string; onClick: () => void };
+  }[] = [];
   let activityHandled = false;
   const planned = new Map<string, JsonObject>();
   const reports = mailbox<string>();
@@ -2093,6 +2142,24 @@ async function openParent(
           "saved reports stay hidden on reload",
         );
         return entries.length;
+      },
+      clickHeader() {
+        const widget = widgets.get("subagent")!;
+        const lines = widget.render(160);
+        assert.match(stripVTControlCharacters(lines[0]), /^ Subagents/);
+        widget.handleMouse?.({
+          type: "click",
+          button: "left",
+          x: 1,
+          y: 0,
+          screenX: 1,
+          screenY: 0,
+          width: 160,
+          height: lines.length,
+          shift: false,
+          alt: false,
+          ctrl: false,
+        });
       },
       press(data: string) {
         for (const listener of listeners) {

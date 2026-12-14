@@ -91,7 +91,9 @@ Model IDs are checked for `provider/model` syntax, not availability at configura
 
 ## Display and cancellation
 
-A compact running count appears only while children are active. With Tool Display Mode and an embedding-capable editor, it joins the composer's working indicator, including when only children are running. Otherwise it appears above the composer. Pi's tool-expansion shortcut, normally **Ctrl+O**, reveals rows above the composer with each child's status, goal, model, and thinking level. There is no separate shortcut or transcript viewer.
+A compact running count appears only while children are active. With Tool Display Mode and an embedding-capable editor, it joins the composer's working indicator, including when only children are running. Otherwise it appears above the composer.
+
+In fullscreen mode, click the count or the **Subagents** header to show or hide each child's status, goal, model, and thinking level above the composer. Other tool output stays unchanged. Pi's tool-expansion shortcut, normally **Ctrl+O**, still controls all tool output, including subagent details.
 
 Completed rows remain while you read the current response and disappear on your next request. Active children and pending approvals stay visible. Steering a hidden child shows it again; hiding rows does not stop processes or remove conversations from `status` and `steer`. Automatic completion reports and extension-injected prompts do not clear recent rows.
 
