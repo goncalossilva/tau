@@ -6,15 +6,18 @@ The format is based on [Keep a Changelog 2.0.0](https://keepachangelog.com/en/2.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-14
+
 ### Added
 
-- Set the model, thinking level, or transport for manual and automatic compaction in `compaction.json` without changing normal conversation requests.
+- Choose a model, thinking level, or transport for manual and automatic compaction. To use SSE for Codex summaries without changing normal requests, put `{ "transport": "sse" }` in [`compaction.json`](README.md#compaction).
 - Click the subagent count or Review progress in fullscreen mode to show or hide each set of details independently of other tool output.
-- Preserve monotonic per-lane Review timings and terminal execution identities in native sessions and exports, including failed and cancelled lanes.
+- See how long each Review model and focus ran in saved sessions and HTML exports, including failed and cancelled reviews. ([#23](https://github.com/goncalossilva/tau/pull/23))
 
 ### Changed
 
 - Stop an active loop from the `/loop` menu or with the displayed interrupt key without cancelling current or queued work.
+- Review’s testing focus now asks for missing tests only when it can identify a realistic failure that existing tests would miss. ([#22](https://github.com/goncalossilva/tau/pull/22))
 - Pi’s automatic terminal resume does not restore `--sandbox-config` or `TAU_TELEGRAM_DISABLE=1`. If you rely on either, [disable automatic resume for that invocation](extensions/sandbox/README.md).
 - Use GPT-6.2 Sol after GPT-6 Luna in Websearch's OpenAI and Codex fallback lists.
 

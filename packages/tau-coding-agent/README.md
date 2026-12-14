@@ -26,6 +26,7 @@ pi install -l npm:tau-coding-agent
 | `branch-term`       | `/branch`            | Open a new terminal on the current session's git branch.                                                                  |
 | `btw`               | `/btw`               | Run a one-off side request with read-only tools and no context persistence.                                               |
 | `caffeinate`        | —                    | Prevent system sleep while the agent runs.                                                                                |
+| `compaction`        | —                    | Choose a model, thinking level, or transport for manual and automatic compaction.                                         |
 | `ghostty`           | —                    | Ghostty tab title enhancements while the agent is working, waiting, or idle.                                              |
 | `git-diff-stats`    | —                    | Status bar diff stats for local changes in the current repo.                                                              |
 | `git-pr-status`     | —                    | Status bar PR number and link for the current branch.                                                                     |
@@ -66,3 +67,5 @@ pi install -l npm:tau-coding-agent
 ## Agent configuration
 
 Tau does not include agent configuration; those files are highly personal. Configure Pi with your own `AGENTS.md`, `settings.json`, sandbox config, and model preferences.
+
+To use SSE for Codex summaries without changing normal requests, put `{ "transport": "sse" }` in `~/.pi/agent/compaction.json`. See [Compaction](https://github.com/goncalossilva/tau#compaction) for all options.
