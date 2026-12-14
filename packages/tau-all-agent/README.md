@@ -2,7 +2,7 @@
 
 All-purpose agent for [Pi](https://pi.dev).
 
-Tau turns Pi's minimal core into an opinionated, polished agent setup with the full Tau feature set: coding workflows, web search, code review, sandboxing, local memory, usage reporting, Telegram access, Home Assistant operations, OpenSCAD modeling, and a curated skill set.
+Tau turns Pi's minimal core into an opinionated, polished agent setup with the full Tau feature set: coding workflows, web search, code review, sandboxing, local session history, usage reporting, Telegram access, Home Assistant operations, OpenSCAD modeling, and a curated skill set.
 
 ## Install
 
@@ -32,18 +32,24 @@ pi install -l npm:tau-all-agent
 | `insights`          | `/insights`          | Analyze Pi sessions and suggest reusable instructions, templates, skills, and extensions.                                 |
 | `stash`             | `alt+x`              | Stash the current message draft, send one message, then restore it.                                                       |
 | `loop`              | `/loop`              | Repeat a prompt until the agent signals success.                                                                          |
-| `memory`            | `/memory`            | Opt-in project-local memory for learning and continuity across sessions.                                                  |
 | `notify`            | —                    | Terminal notification when the agent is waiting for input.                                                                |
 | `fast`              | `/fast`              | Toggle fast processing for compatible models.                                                                             |
 | `openai-verbosity`  | `/verbosity`         | Set verbosity for supported GPT models.                                                                                   |
 | `review`            | `/review`, `/triage` | Multi-focus review and PR feedback triage for PRs, branches, commits, and local changes, with integrated follow-up fixes. |
 | `sandbox`           | `/sandbox`           | OS-level sandboxing for bash commands with runtime overrides.                                                             |
+| `session-history`   | —                    | Archive and read exact Pi session records and branches; run read-only SQL on Node.js 24.10 or later.                      |
 | `subagent`          | —                    | Delegate work to background Pi agents and follow up with them.                                                            |
 | `tool-display-mode` | `ctrl+o`             | Cycle tool output modes and combine background activity in the composer.                                                  |
 | `telegram`          | `/telegram`          | Interact with Pi via a Telegram bot and local daemon.                                                                     |
 | `usage`             | `/usage`             | Historical provider usage breakdown with all-provider history and live quota snapshots.                                   |
 | `websearch`         | —                    | Web search via Gemini, OpenAI, or Claude, leveraging Pi or browser session credentials.                                   |
 | `worktree`          | `/worktree`          | Create, list, and archive git worktrees, optionally opening them in a new terminal or tmux pane.                          |
+
+### Session history
+
+Tau automatically archives Pi sessions in `history/sessions.sqlite` under Pi's agent directory. Ask the agent to look up past work. Read-only SQL and full-text search require Node.js 24.10 or later; earlier Node.js 24 releases still support ingestion and exact record and branch reads.
+
+The archive is local-only. Tau does not automatically add past conversations to prompts, but retrieved content can be sent to the current model provider. See [session history](https://github.com/goncalossilva/tau#session-history) for details.
 
 ## Skills
 
