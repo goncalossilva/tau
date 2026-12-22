@@ -49,6 +49,49 @@ describe("btw native reader", { concurrency: false }, () => {
     }
   });
 
+  test("reload dismisses an answer that arrived while another extension was shutting down", async () => {
+    const terminal = captureTerminal(80, 24);
+    const observer = observeInteractive();
+    const generating = gate();
+    const reply = gate();
+    const resume = gate();
+    const resources = await createPiResources(directory, getAgentDir(), [
+      (pi) => {
+        // Pi has already cleared overlays, but BTW hasn't received shutdown yet.
+        pi.on("session_shutdown", async ({ reason }) => {
+          if (reason !== "reload") return;
+          reply.open();
+          await resume.promise;
+        });
+      },
+      btw,
+      observer.extension,
+      scriptedProvider(fixtureModel, async () => {
+        generating.open();
+        await reply.promise;
+        return assistantMessage("The reef is ready.");
+      }),
+    ]);
+    app = await openInteractive(resources, failures);
+    const reload = mock.method(app.session, "reload");
+    try {
+      await app.session.prompt("/btw Check the reef.", { source: "interactive" });
+      await deadline(generating.promise, "BTW generation");
+      terminal.send("/reload");
+      terminal.send("\r");
+      await terminal.waitForText("The reef is ready.");
+    } finally {
+      reply.open();
+      resume.open();
+      const completion = reload.mock.calls[0]?.result;
+      if (completion) await deadline(completion, "reload completion");
+    }
+    const { ctx, tui } = observer.get();
+    assert.doesNotMatch(terminal.repaint(tui), /The reef is ready\./);
+    terminal.send("ink");
+    assert.equal(ctx.ui.getEditorText(), "ink", "reload returns keyboard focus to the editor");
+  });
+
   for (const mode of ["default", "regular"] as const) {
     test(`${mode}: reads the complete request and answer, resizes and restores the draft`, async () => {
       const terminal = captureTerminal(80, 24);
@@ -164,6 +207,14 @@ describe("btw native reader", { concurrency: false }, () => {
     });
   }
 });
+
+function gate() {
+  let open!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { open, promise };
+}
 
 function readingPosition(frame: string) {
   const match = frame.match(/Enter\/Esc close · (\d+)-\d+\/\d+/);

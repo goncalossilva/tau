@@ -67,6 +67,7 @@ type BtwSnapshot = {
 };
 
 export default function btwExtension(pi: ExtensionAPI): void {
+  const openDialogs = new Set<() => void>();
   let activeRequest: { controller: AbortController; done: Promise<void> } | undefined;
   let statusTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -98,10 +99,12 @@ export default function btwExtension(pi: ExtensionAPI): void {
     }, STATUS_SPINNER_INTERVAL_MS);
   }
 
-  async function cancelActiveRequest(ctx: ExtensionContext): Promise<void> {
+  async function reset(ctx: ExtensionContext): Promise<void> {
     const request = activeRequest;
     clearStatus(ctx);
     request?.controller.abort();
+    // Results can open after Pi clears overlays but before our shutdown handler runs.
+    for (const close of openDialogs) close();
     await request?.done;
   }
 
@@ -120,6 +123,25 @@ export default function btwExtension(pi: ExtensionAPI): void {
     } catch (error) {
       if (!signal.aborted)
         ui.notify(error instanceof Error ? error.message : String(error), "error");
+    }
+  }
+
+  async function showResultDialog(ctx: ExtensionContext, result: BtwResult): Promise<void> {
+    let close: (() => void) | undefined;
+    try {
+      await ctx.ui.custom<void>(
+        (tui, theme, keybindings, done) => {
+          close = done;
+          openDialogs.add(done);
+          return new BtwResultComponent(result, tui, theme, keybindings, done);
+        },
+        {
+          overlay: true,
+          overlayOptions: { anchor: "bottom-center", width: "100%", maxHeight: "100%", margin: 1 },
+        },
+      );
+    } finally {
+      if (close) openDialogs.delete(close);
     }
   }
 
@@ -154,8 +176,8 @@ export default function btwExtension(pi: ExtensionAPI): void {
     },
   });
 
-  pi.on("session_start", (_event, ctx) => cancelActiveRequest(ctx));
-  pi.on("session_shutdown", (_event, ctx) => cancelActiveRequest(ctx));
+  pi.on("session_start", (_event, ctx) => reset(ctx));
+  pi.on("session_shutdown", (_event, ctx) => reset(ctx));
 }
 
 function buildSnapshot(
@@ -309,17 +331,6 @@ function seedSessionManager(sessionManager: SessionManager, messages: AgentMessa
   for (const message of messages) {
     sessionManager.appendMessage(message as SessionMessageInput);
   }
-}
-
-async function showResultDialog(ctx: ExtensionContext, result: BtwResult): Promise<void> {
-  await ctx.ui.custom<void>(
-    (tui, theme, keybindings, done) =>
-      new BtwResultComponent(result, tui, theme, keybindings, done),
-    {
-      overlay: true,
-      overlayOptions: { anchor: "bottom-center", width: "100%", maxHeight: "100%", margin: 1 },
-    },
-  );
 }
 
 function getLastAssistantMessage(messages: AgentMessage[]): AssistantMessage | null {
