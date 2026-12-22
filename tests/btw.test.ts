@@ -19,6 +19,7 @@ import {
   createAgentSession,
   convertToLlm,
   initTheme,
+  ModelRuntime,
   SessionManager,
   type ExtensionFactory,
   type ExtensionUIContext,
@@ -332,6 +333,60 @@ describe("btw", { concurrency: false }, () => {
     assert.deepEqual(await readFile(history.getSessionFile()!), before);
   });
 
+  for (const stage of ["runtime creation", "prompt preflight"] as const) {
+    test(`reload cancels a side request during ${stage} before it can reach the provider`, async () => {
+      app = await openBtw(directory, history, failures);
+      const entered = deferred<void>();
+      const release = deferred<void>();
+      const pause = async () => {
+        entered.resolve();
+        await release.promise;
+      };
+      // Hold one SDK boundary while the child is still idle. An idle session's abort()
+      // alone cannot stop a prompt that is about to start.
+      const create = ModelRuntime.create;
+      mock.method(ModelRuntime, "create").mock.mockImplementationOnce(async (options) => {
+        const runtime = await create(options);
+        if (stage === "runtime creation") await pause();
+        else {
+          const check = runtime.checkAuth.bind(runtime);
+          mock.method(runtime, "checkAuth").mock.mockImplementationOnce(async (...args) => {
+            const auth = await check(...args);
+            await pause();
+            return auth;
+          });
+        }
+        return runtime;
+      });
+
+      let reload: Promise<void> | undefined;
+      try {
+        await app.session.prompt("/btw Send the abandoned submarine plan.");
+        await deadline(entered.promise);
+        reload = app.session.reload();
+        await deadline(app.statusCleared);
+        release.resolve();
+        await deadline(reload);
+        assert.deepEqual(app.requests, []);
+        assert.deepEqual(app.notifications, []);
+        assert.equal(app.dialogs.length, 0);
+        assert.equal(app.statuses.size, 0);
+
+        const fresh = app.expectRequest();
+        const outcome = app.nextOutcome();
+        await app.session.prompt("/btw Ask the octopus instead.");
+        const request = await deadline(fresh.started);
+        assert.equal(messageText(request.context.messages.at(-1)!), "Ask the octopus instead.");
+        fresh.reply(assistantMessage("All eight arms agree."));
+        assert.equal((await deadline(outcome)).kind, "dialog");
+        assert.equal(app.requests.length, 1);
+      } finally {
+        release.resolve();
+        await reload;
+      }
+    });
+  }
+
   test("reports a failed partial answer without presenting it as success, then accepts a fresh request", async () => {
     app = await openBtw(directory, history, failures);
     const before = await readFile(history.getSessionFile()!);
@@ -512,6 +567,7 @@ async function openBtw(directory: string, history: SessionManager, failures: unk
   const dialogs: Dialog[] = [];
   const notifications: { message: string; type: string | undefined }[] = [];
   const statuses = new Map<string, string>();
+  const statusCleared = deferred<void>();
   let outcome = deferred<Outcome>();
   const mounts = new Set<Promise<unknown>>();
   const closers = new Set<() => void>();
@@ -559,8 +615,8 @@ async function openBtw(directory: string, history: SessionManager, failures: unk
         {
           theme,
           setStatus(key, value) {
-            if (value === undefined) statuses.delete(key);
-            else statuses.set(key, value);
+            if (value !== undefined) statuses.set(key, value);
+            else if (statuses.delete(key)) statusCleared.resolve();
           },
           notify(message, type) {
             notifications.push({ message, type });
@@ -599,6 +655,7 @@ async function openBtw(directory: string, history: SessionManager, failures: unk
       dialogs,
       notifications,
       statuses,
+      statusCleared: statusCleared.promise,
       dimensions: terminal,
       keybindings,
       dispose,

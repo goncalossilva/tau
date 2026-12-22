@@ -13,6 +13,7 @@ import {
   createAgentSession,
   getAgentDir,
   getMarkdownTheme,
+  type AgentSession,
   type ExtensionAPI,
   type ExtensionCommandContext,
   type ExtensionContext,
@@ -63,33 +64,9 @@ type BtwSnapshot = {
   modelRegistry: ExtensionCommandContext["modelRegistry"];
 };
 
-type ActiveBtwRequest = {
-  id: string;
-  sessionKey: string;
-  abort?: () => Promise<void>;
-};
-
-type BtwModelRegistry = ExtensionCommandContext["modelRegistry"];
-
-type BtwModelRuntimeState = {
-  runtime: ModelRuntime;
-  providers: Map<string, Provider>;
-};
-
-const btwModelRuntimes = new WeakMap<BtwModelRegistry, Promise<BtwModelRuntimeState>>();
-
 export default function btwExtension(pi: ExtensionAPI): void {
-  let activeRequest: ActiveBtwRequest | null = null;
+  let activeRequest: { controller: AbortController; done: Promise<void> } | undefined;
   let statusTimer: ReturnType<typeof setInterval> | null = null;
-  const cancelledRequestIds = new Set<string>();
-
-  function getCurrentSessionKey(ctx: ExtensionContext): string {
-    return ctx.sessionManager.getSessionFile() ?? `session:${ctx.sessionManager.getSessionId()}`;
-  }
-
-  function isActiveRequest(requestId: string): boolean {
-    return activeRequest?.id === requestId;
-  }
 
   function clearStatus(ctx: ExtensionContext): void {
     if (statusTimer) {
@@ -119,11 +96,29 @@ export default function btwExtension(pi: ExtensionAPI): void {
     }, STATUS_SPINNER_INTERVAL_MS);
   }
 
-  async function cancelActiveRequest(): Promise<void> {
-    if (!activeRequest) return;
+  async function cancelActiveRequest(ctx: ExtensionContext): Promise<void> {
+    const request = activeRequest;
+    clearStatus(ctx);
+    request?.controller.abort();
+    await request?.done;
+  }
 
-    cancelledRequestIds.add(activeRequest.id);
-    await activeRequest.abort?.().catch(() => undefined);
+  async function answer(ctx: ExtensionCommandContext, snapshot: BtwSnapshot, signal: AbortSignal) {
+    const ui = ctx.ui;
+    try {
+      let result: BtwResult;
+      try {
+        result = await runBtwRequest(snapshot, signal);
+      } finally {
+        // Shutdown joins the child, never a dialog waiting for user input.
+        activeRequest = undefined;
+        if (!signal.aborted) clearStatus(ctx);
+      }
+      if (!signal.aborted) await showResultDialog(ctx, result);
+    } catch (error) {
+      if (!signal.aborted)
+        ui.notify(error instanceof Error ? error.message : String(error), "error");
+    }
   }
 
   pi.registerCommand("btw", {
@@ -145,67 +140,20 @@ export default function btwExtension(pi: ExtensionAPI): void {
         return;
       }
 
-      const sessionKey = getCurrentSessionKey(ctx);
-      if (activeRequest?.sessionKey === sessionKey) {
+      if (activeRequest) {
         ctx.ui.notify("A BTW request is already active in this session.", "warning");
         return;
       }
 
       const snapshot = buildSnapshot(ctx, pi, request);
-      const requestId = `${Date.now()}:${Math.random().toString(36).slice(2)}`;
-      activeRequest = { id: requestId, sessionKey };
+      const controller = new AbortController();
       startStatus(ctx);
-
-      void (async () => {
-        try {
-          const result = await runBtwRequest(snapshot, (abort) => {
-            const isCancelled = cancelledRequestIds.has(requestId);
-            if (isCancelled) {
-              void abort().catch(() => undefined);
-            }
-
-            if (!isActiveRequest(requestId)) return;
-            const current = activeRequest;
-            if (!current) return;
-            activeRequest = { ...current, abort };
-          });
-
-          const isCurrentRequest = isActiveRequest(requestId);
-          const wasCancelled = cancelledRequestIds.delete(requestId);
-          if (isCurrentRequest) {
-            activeRequest = null;
-            clearStatus(ctx);
-          }
-          if (!isCurrentRequest || wasCancelled) return;
-
-          await showResultDialog(ctx, result);
-        } catch (error) {
-          const isCurrentRequest = isActiveRequest(requestId);
-          const wasCancelled = cancelledRequestIds.delete(requestId);
-          if (isCurrentRequest) {
-            activeRequest = null;
-            clearStatus(ctx);
-          }
-          if (!isCurrentRequest || wasCancelled) return;
-
-          const message = error instanceof Error ? error.message : String(error);
-          ctx.ui.notify(message, "error");
-        }
-      })();
+      activeRequest = { controller, done: answer(ctx, snapshot, controller.signal) };
     },
   });
 
-  pi.on("session_start", async (_event, ctx) => {
-    await cancelActiveRequest();
-    activeRequest = null;
-    cancelledRequestIds.clear();
-    clearStatus(ctx);
-  });
-
-  pi.on("session_shutdown", async (_event, ctx) => {
-    await cancelActiveRequest();
-    clearStatus(ctx);
-  });
+  pi.on("session_start", (_event, ctx) => cancelActiveRequest(ctx));
+  pi.on("session_shutdown", (_event, ctx) => cancelActiveRequest(ctx));
 }
 
 function buildSnapshot(
@@ -226,10 +174,7 @@ function buildSnapshot(
   };
 }
 
-async function runBtwRequest(
-  snapshot: BtwSnapshot,
-  onAbortReady?: (abort: () => Promise<void>) => void,
-): Promise<BtwResult> {
+async function runBtwRequest(snapshot: BtwSnapshot, signal: AbortSignal): Promise<BtwResult> {
   const sessionManager = SessionManager.inMemory(snapshot.cwd);
   seedSessionManager(sessionManager, snapshot.seedMessages);
 
@@ -246,21 +191,50 @@ async function runBtwRequest(
   });
   await resourceLoader.reload();
 
-  const modelRuntime = await createBtwModelRuntime(snapshot.modelRegistry, snapshot.model.provider);
-  const { session } = await createAgentSession({
-    cwd: snapshot.cwd,
-    model: snapshot.model,
-    thinkingLevel: snapshot.thinkingLevel,
-    modelRuntime,
-    resourceLoader,
-    tools: BTW_TOOL_NAMES,
-    sessionManager,
+  signal.throwIfAborted();
+  const provider = snapshot.modelRegistry.getProvider(snapshot.model.provider);
+  if (!provider) throw new Error(`Model provider is unavailable: ${snapshot.model.provider}`);
+
+  const modelRuntime = await ModelRuntime.create({
+    credentials: new InMemoryCredentialStore(),
+    modelsPath: null,
+    refreshOnCreate: false,
+    signal,
   });
-
-  onAbortReady?.(() => session.abort());
-
   try {
-    await session.prompt(snapshot.request);
+    signal.throwIfAborted();
+    modelRuntime.registerNativeProvider(withParentAuth(provider, snapshot.modelRegistry, signal));
+    const { session } = await createAgentSession({
+      cwd: snapshot.cwd,
+      model: snapshot.model,
+      thinkingLevel: snapshot.thinkingLevel,
+      modelRuntime,
+      resourceLoader,
+      tools: BTW_TOOL_NAMES,
+      sessionManager,
+    });
+    return await promptChild(session, snapshot.request, signal);
+  } finally {
+    if ("dispose" in modelRuntime && typeof modelRuntime.dispose === "function") {
+      await modelRuntime.dispose();
+    }
+  }
+}
+
+async function promptChild(
+  session: AgentSession,
+  request: string,
+  signal: AbortSignal,
+): Promise<BtwResult> {
+  let aborting: Promise<void> | undefined;
+  const abort = () => {
+    aborting = session.abort();
+  };
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    signal.throwIfAborted();
+    await session.prompt(request);
+    signal.throwIfAborted();
 
     const lastAssistantMessage = getLastAssistantMessage(session.state.messages);
     if (!lastAssistantMessage) {
@@ -276,67 +250,38 @@ async function runBtwRequest(
     }
 
     return {
-      question: snapshot.request,
+      question: request,
       answer: extractText(lastAssistantMessage.content) || "(No text response)",
     };
   } finally {
+    signal.removeEventListener("abort", abort);
     try {
-      await session.abort();
-    } catch {
-      // Ignore abort errors during cleanup.
+      await aborting;
+    } finally {
+      session.dispose();
     }
-    session.dispose();
   }
 }
 
-async function createBtwModelRuntime(
-  modelRegistry: BtwModelRegistry,
-  providerId: string,
-): Promise<ModelRuntime> {
-  const provider = modelRegistry.getProvider(providerId);
-  if (!provider) {
-    throw new Error(`Model provider is unavailable: ${providerId}`);
-  }
-
-  const state = await getBtwModelRuntimeState(modelRegistry);
-  if (state.providers.get(providerId) !== provider) {
-    state.runtime.registerNativeProvider(withParentAuth(provider, modelRegistry));
-    state.providers.set(providerId, provider);
-  }
-  return state.runtime;
-}
-
-async function getBtwModelRuntimeState(
-  modelRegistry: BtwModelRegistry,
-): Promise<BtwModelRuntimeState> {
-  let state = btwModelRuntimes.get(modelRegistry);
-  if (!state) {
-    state = ModelRuntime.create({
-      credentials: new InMemoryCredentialStore(),
-      modelsPath: null,
-    }).then((runtime) => ({ runtime, providers: new Map() }));
-    btwModelRuntimes.set(modelRegistry, state);
-  }
-
-  try {
-    return await state;
-  } catch (error) {
-    if (btwModelRuntimes.get(modelRegistry) === state) {
-      btwModelRuntimes.delete(modelRegistry);
-    }
-    throw error;
-  }
-}
-
-function withParentAuth(provider: Provider, modelRegistry: BtwModelRegistry): Provider {
+function withParentAuth(
+  provider: Provider,
+  modelRegistry: BtwSnapshot["modelRegistry"],
+  signal: AbortSignal,
+): Provider {
   return {
     ...provider,
     refreshModels: undefined, // The parent runtime owns model catalog refreshes.
+    // An abort during prompt preflight doesn't stop Pi from starting a new run.
+    streamSimple(model, context, options) {
+      signal.throwIfAborted();
+      return provider.streamSimple(model, context, options);
+    },
     auth: {
       ...provider.auth,
       apiKey: {
         name: `${provider.name} session authentication`,
         async resolve() {
+          signal.throwIfAborted();
           return modelRegistry.getProviderAuth(provider.id);
         },
       },

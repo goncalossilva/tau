@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog 2.0.0](https://keepachangelog.com/en/2.
 ### Fixed
 
 - Apply theme changes to custom tool results when expanding them from minimal mode.
+- Prevent cancelled `/btw` requests from reaching the provider after reloading Pi or switching sessions.
 
 ## [0.5.0] - 2026-12-14
 
