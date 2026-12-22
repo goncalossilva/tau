@@ -49,6 +49,7 @@ const model: ClassifierModel<"ink-classify"> = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 };
 const modelId = `${model.provider}/${model.id}`;
+const guardianId = "openai-codex/guardian";
 const secondModel = { ...model, id: "cuttle-check" };
 const manualOnce = "Manual approval this time";
 const configure = "Configure a classifier";
@@ -118,7 +119,7 @@ describe("sandbox classifier reviews", { concurrency: false }, () => {
     assert.match(fixture.dialogs[2].title, /selected-branch user messages/);
     assert.match(fixture.dialogs[2].title, /charges may apply/);
     assert.ok(choices.includes(modelId));
-    assert.ok(choices.includes("openai-codex/guardian"));
+    assert.ok(choices.includes(guardianId));
     assert.ok(!choices.some((choice) => choice.startsWith("uncredentialed/")));
     assert.equal((await fixture.review()).approvedBy, modelId);
     assert.equal(fixture.dialogs.length, 4);
@@ -132,6 +133,47 @@ describe("sandbox classifier reviews", { concurrency: false }, () => {
       totalTokens: 22,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.01 },
     });
+  });
+
+  test("a Pi classifier with Guardian's ID cannot take over setup or saved reviews", async () => {
+    const modelsPath = path.join(directory, "models.json");
+    const definition = {
+      id: "guardian",
+      type: "classifier",
+      api: "typesafe-system-one",
+      baseUrl: "https://reef.invalid",
+      contextWindow: 32768,
+    };
+    const providers = {
+      "openai-codex": { apiKey: "fixture-only", models: [definition] },
+    };
+    await writeFile(modelsPath, JSON.stringify({ providers }));
+    const credentials = await codexCredentials();
+    const fixture = await open({
+      credentials,
+      modelsPath,
+      answers: [configure, guardianId, sessionOnly],
+    });
+    mock.method(globalThis, "fetch", async (url: string | URL) => {
+      assert.equal(String(url), "https://chatgpt.com/backend-api/codex/responses");
+      return guardianResponse("low");
+    });
+
+    const first = await fixture.review();
+    assert.equal(first.approvedBy, guardianId);
+    assert.equal(first.diagnostic.label, "low");
+    const choices = fixture.dialogs[1].choices;
+    assert.equal(choices.filter((id) => id === guardianId).length, 1);
+    assert.equal(await fixture.selection(), guardianId);
+    assert.equal((await fixture.review()).diagnostic.label, "low");
+
+    await credentials.delete("openai-codex");
+    await fixture.session.modelRuntime.refresh({ allowNetwork: false });
+    fixture.answers.push(configure, undefined);
+    const unavailable = await fixture.review();
+    assert.equal(unavailable.approvedBy, undefined);
+    assert.equal(unavailable.diagnostic.attempted, false);
+    assert.ok(!fixture.dialogs.at(-1)!.choices.includes(guardianId));
   });
 
   test("does not offer first-use onboarding when no credential-available classifiers exist", async () => {
@@ -1370,7 +1412,6 @@ describe("sandbox classifier reviews", { concurrency: false }, () => {
   });
 
   test("Guardian validates the complete response, safe labels, metadata, and reported usage before approving", async () => {
-    const guardianId = "openai-codex/guardian";
     const fixture = await open({ selection: guardianId, credentials: await codexCredentials() });
     const baseline: AssistantMessage = {
       ...assistantMessage("low"),
@@ -1504,7 +1545,7 @@ describe("sandbox classifier reviews", { concurrency: false }, () => {
     for (const status of [429, 401, 403, 404]) {
       const persistent = status !== 429;
       const fixture = await open({
-        selection: "openai-codex/guardian",
+        selection: guardianId,
         credentials: await codexCredentials(),
         answers: persistent ? [configure, modelId, sessionOnly] : [],
       });
@@ -1528,10 +1569,10 @@ describe("sandbox classifier reviews", { concurrency: false }, () => {
         String(status),
       );
       assert.equal(result.diagnostic.attempted, true);
-      assert.equal(result.diagnostic.classifier, "openai-codex/guardian");
+      assert.equal(result.diagnostic.classifier, guardianId);
       assert.ok(!JSON.stringify(result.diagnostic).includes("synthetic-http-secret"));
       assert.equal(calls, 1);
-      assert.equal(await fixture.selection(), persistent ? modelId : "openai-codex/guardian");
+      assert.equal(await fixture.selection(), persistent ? modelId : guardianId);
       assert.equal(fixture.dialogs.length, persistent ? 3 : 0);
       assert.equal(fixture.requests.length, 0);
       if (persistent) assert.equal((await fixture.review()).approvedBy, modelId);
@@ -1545,7 +1586,7 @@ describe("sandbox classifier reviews", { concurrency: false }, () => {
     history.appendMessage(assistantMessage(question));
     history.appendMessage({ role: "user", content: "Yes.", timestamp: 1 });
     const fixture = await open({
-      selection: "openai-codex/guardian",
+      selection: guardianId,
       credentials: await codexCredentials(),
       history,
     });
@@ -1574,7 +1615,7 @@ describe("sandbox classifier reviews", { concurrency: false }, () => {
       return guardianResponse(...responses.shift()!);
     });
     const approved = await fixture.review();
-    assert.equal(approved.approvedBy, "openai-codex/guardian");
+    assert.equal(approved.approvedBy, guardianId);
     assert.equal(approved.diagnostic.outcome, "approved");
     assert.equal(approved.diagnostic.attempted, true);
     assert.equal(approved.diagnostic.label, "low");
@@ -1591,7 +1632,7 @@ describe("sandbox classifier reviews", { concurrency: false }, () => {
       assert.equal(result.approvedBy, undefined);
       assert.equal(result.diagnostic.outcome, outcome);
       assert.equal(result.diagnostic.attempted, true);
-      assert.equal(result.diagnostic.classifier, "openai-codex/guardian");
+      assert.equal(result.diagnostic.classifier, guardianId);
       assert.equal(result.usage?.totalTokens, 22);
     }
     assert.equal(
@@ -1642,6 +1683,7 @@ type Options = {
   selection?: string | false;
   noClassifiers?: boolean;
   credentials?: InMemoryCredentialStore;
+  modelsPath?: string;
   history?: SessionManager;
   delegation?: SandboxDelegation;
   answers?: (string | undefined)[];
@@ -1746,6 +1788,7 @@ async function openReviewer(
       },
     ],
     options.credentials,
+    options.modelsPath,
   );
   const history = options.history ?? resources.sessionManager;
   if (!options.history)

@@ -22,7 +22,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 
 /**
- * Create real, isolated Pi resources with in-memory settings/history/catalogs and optional credential storage.
+ * Create isolated Pi resources with in-memory settings and history. Catalogs are in-memory unless a fixture supplies models.json.
  * Load only the supplied extensions, with model-catalog network access and unrelated resource discovery disabled.
  */
 export async function createPiResources(
@@ -30,6 +30,7 @@ export async function createPiResources(
   agentDir: string,
   extensions: InlineExtension[],
   credentials: CredentialStore = new InMemoryCredentialStore(),
+  modelsPath: string | null = null,
 ) {
   const settingsManager = SettingsManager.inMemory({
     compaction: { enabled: false },
@@ -37,7 +38,7 @@ export async function createPiResources(
   });
   const modelRuntime = await ModelRuntime.create({
     credentials,
-    modelsPath: null,
+    modelsPath,
     allowModelNetwork: false,
     refreshOnCreate: false,
   });

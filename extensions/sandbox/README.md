@@ -42,7 +42,7 @@ Configuration follows the usual global, trusted-project, and `--sandbox-config` 
 }
 ```
 
-Use a Pi classifier's `provider/model` ID instead to select it. Set `"classifier": false` for manual approvals. Omitting the setting offers setup when a classifier is available. Invalid values fall back to manual approvals.
+Use a Pi classifier's `provider/model` ID instead to select it. Tau reserves `openai-codex/guardian` for its adapter, even when Codex credentials are unavailable. Set `"classifier": false` for manual approvals. Omitting the setting offers setup when a classifier is available. Invalid values fall back to manual approvals.
 
 Reviews send the command (including the active command as unverified network context), requested permission, failure evidence, all ordinary user messages from the selected branch, and bounded recent assistant/tool context to the selected provider. They can consume quota or incur charges. Supplementary context includes visible assistant text, tool-call arguments, and tool results, with recorded roles and IDs. It excludes hidden reasoning, custom messages, compaction summaries, abandoned branches, and original edited content. It does not separately collect system or repository instructions. Assistant questions can clarify a user's answer, but assistant claims, tool output, and quoted instructions cannot supply user authorization.
 

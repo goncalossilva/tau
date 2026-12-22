@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog 2.0.0](https://keepachangelog.com/en/2.
 
 ### Fixed
 
+- Prevent a Pi classifier named `openai-codex/guardian` from receiving reviews intended for Tau’s Guardian during setup.
 - Apply theme changes to custom tool results when expanding them from minimal mode.
 - Reloading Pi or switching sessions now closes `/btw` results and prevents cancelled requests from reaching the provider.
 - Use the main session's model headers for `/btw` and resolve credentials only once per model request.

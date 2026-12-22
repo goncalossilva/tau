@@ -79,10 +79,9 @@ export interface SandboxReviewResult {
 
 type Selection = string | false | undefined;
 type Select = ExtensionContext["ui"]["select"];
-type Candidate =
-  | { id: string; model: ClassifierModel<ClassifierApi> }
-  | { id: "openai-codex/guardian" };
+type Candidate = { id: string; model: ClassifierModel<ClassifierApi> } | { id: typeof GUARDIAN_ID };
 
+const GUARDIAN_ID = "openai-codex/guardian";
 const ENTRY_TYPE = "sandbox-classifier";
 const TIMEOUT_MS = 15_000;
 const MAX_INPUT_BYTES = 24_000;
@@ -314,7 +313,7 @@ async function selectedCandidate(
   signal: AbortSignal,
 ): Promise<Candidate | undefined> {
   if (unavailable.has(selection) || !isClassifierId(selection)) return undefined;
-  if (selection === "openai-codex/guardian") {
+  if (selection === GUARDIAN_ID) {
     const available = await ctx.modelRegistry.getAvailableOfType("chat", "openai-codex", {
       signal,
     });
@@ -347,14 +346,13 @@ async function discover(ctx: ExtensionContext, signal: AbortSignal): Promise<Can
   const codex = chat.value;
   const candidates: Candidate[] = classifiers
     .filter((model) => model.input.includes("text"))
-    .map((model) => ({ id: `${model.provider}/${model.id}`, model }));
+    .map((model) => ({ id: `${model.provider}/${model.id}`, model }))
+    .filter(({ id }) => id !== GUARDIAN_ID && isClassifierId(id));
   const guardian = guardianModel(ctx);
   if (guardian && codex.some((model) => model.id === guardian.id)) {
-    candidates.push({ id: "openai-codex/guardian" });
+    candidates.push({ id: GUARDIAN_ID });
   }
-  return candidates
-    .filter((candidate) => isClassifierId(candidate.id))
-    .sort((a, b) => a.id.localeCompare(b.id));
+  return candidates.sort((a, b) => a.id.localeCompare(b.id));
 }
 
 type InputProblem = Extract<
