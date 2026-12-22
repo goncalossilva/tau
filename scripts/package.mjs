@@ -10,6 +10,7 @@ const distDir = path.join(rootDir, "dist");
 
 const packageNames = ["tau-coding-agent", "tau-all-agent"];
 const resourceTypes = ["extensions", "skills", "prompts", "themes"];
+const sharedFiles = ["CHANGELOG.md", "LICENSE"];
 
 await rm(distDir, { recursive: true, force: true });
 await mkdir(distDir, { recursive: true });
@@ -27,7 +28,9 @@ async function buildPackage(packageName) {
 
   await mkdir(outputDir, { recursive: true });
   await cp(path.join(sourceDir, "README.md"), path.join(outputDir, "README.md"));
-  await cp(path.join(rootDir, "LICENSE"), path.join(outputDir, "LICENSE"));
+  for (const file of sharedFiles) {
+    await cp(path.join(rootDir, file), path.join(outputDir, file));
+  }
 
   for (const resourceType of resourceTypes) {
     await copyResources(pi[resourceType] ?? [], outputDir);
@@ -41,7 +44,7 @@ async function buildPackage(packageName) {
     files: [
       ...resourceTypes.filter((resourceType) => pi[resourceType]?.length),
       "README.md",
-      "LICENSE",
+      ...sharedFiles,
     ],
     pi,
   };

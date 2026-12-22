@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog 2.0.0](https://keepachangelog.com/en/2.
 
 ### Changed
 
+- Pi 1.5.0 and newer can now show Tau release notes under **Extension Updates**. The first launch with a bundled changelog records the current version silently.
 - `/insights` and Memory dreams now look up credentials only when making a model request. Cancelling either operation also stops waiting for credentials.
 
 ### Fixed

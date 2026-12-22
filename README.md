@@ -135,6 +135,8 @@ The GitHub Actions publish workflow stages packages under `dist/` and publishes 
 
 Published packages contain their selected Tau resources and the patched sandbox runtime. Consumers do not need to run patch scripts.
 
+Both packages ship the same [changelog](CHANGELOG.md). Pi 1.5.0 and newer record the version on first launch, then show new entries under **Extension Updates** on the next fresh launch after an update.
+
 ## Acknowledgements
 
 Some extensions and skills were inspired by prior work from other agent setups and Pi users:

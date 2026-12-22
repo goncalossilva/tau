@@ -24,6 +24,7 @@ const workspaceManifest = findPackageJSON(import.meta.url)!;
 const runtimeName = "@anthropic-ai/sandbox-runtime";
 const runtimeVersion = "0.0.79";
 const packageNames = ["tau-coding-agent", "tau-all-agent"];
+const changelog = "## [0.5.0]\n\n- Give the octopus a hand. 🐙\n";
 const managerPath = "dist/sandbox/sandbox-manager.js";
 const linuxUtilsPath = "dist/sandbox/linux-sandbox-utils.js";
 const patchedPaths = [
@@ -80,6 +81,7 @@ describe("packaged sandbox runtime", { concurrency: false }, () => {
       await cp(path.join(assetsDirectory, asset), path.join(fixture, asset), { recursive: true });
     }
     await cp(workspaceManifest, path.join(fixture, "package.json"));
+    await writeFile(path.join(fixture, "CHANGELOG.md"), changelog);
     await mkdir(path.join(fixture, "extensions"));
     await writeFile(path.join(fixture, "extensions", "octopus.ts"), "export default () => {};\n");
     for (const name of packageNames) {
@@ -191,8 +193,10 @@ describe("packaged sandbox runtime", { concurrency: false }, () => {
         type: "module",
       });
       await run("npm", ["install", "--ignore-scripts", artifact.tarball], consumer);
-      const importer = path.join(consumer, "node_modules", name, "extensions", "octopus.ts");
-      const privateRuntime = path.join(consumer, "node_modules", name, "node_modules", runtimeName);
+      const packageRoot = path.join(consumer, "node_modules", name);
+      assert.equal(await readFile(path.join(packageRoot, "CHANGELOG.md"), "utf8"), changelog);
+      const importer = path.join(packageRoot, "extensions", "octopus.ts");
+      const privateRuntime = path.join(packageRoot, "node_modules", runtimeName);
       assert.deepEqual(await readPatchedFiles(privateRuntime), expectedFiles);
       for (const file of runtimeAssets) {
         assert.deepEqual(
