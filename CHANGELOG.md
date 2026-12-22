@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog 2.0.0](https://keepachangelog.com/en/2.
 
 ### Changed
 
-- `/insights` now looks up credentials only when making a model request. Cancelling the operation also stops waiting for credentials.
+- `/insights` and Memory dreams now look up credentials only when making a model request. Cancelling either operation also stops waiting for credentials.
 
 ### Fixed
 

@@ -342,6 +342,40 @@ describe("memory", { concurrency: false }, () => {
     });
   }
 
+  test("a dream resolves credentials once per attempt and preserves memory when auth fails", async () => {
+    app = await openMemory(directory, failures);
+    await app.session.prompt("/memory init");
+    const [entry] = await app.tools([
+      call("memory_append_log", { type: "plan", title: "Release plan", body: "Ask the octopus." }),
+    ]);
+    assertResultDetails(entry, "memory_append_log");
+    const before = await snapshot(app.file(""));
+    const apiKey = app.session.modelRuntime.getProvider(fixtureModel.provider)?.auth.apiKey;
+    assert.ok(apiKey);
+    const resolve = mock.method(apiKey, "resolve");
+    resolve.mock.mockImplementationOnce(async () => {
+      throw new Error("Could not unlock the aquarium keyring: private credential details.");
+    });
+
+    await app.session.prompt("/memory dream");
+    const errors = app.extensionErrors.splice(0);
+    assert.equal(errors.length, 1);
+    assert.match(errors[0].error, /provider settings|\/login/);
+    assert.doesNotMatch(errors[0].error, /private credential details/);
+    assert.equal(resolve.mock.callCount(), 1);
+    assert.deepEqual(await snapshot(app.file("")), before);
+
+    resolve.mock.resetCalls();
+    app.dreams.push((context) => {
+      assert.match(dreamInput(context), /Ask the octopus\./);
+      return dreamReply(consolidated);
+    });
+    await app.session.prompt("/memory dream");
+    assert.equal(resolve.mock.callCount(), 1);
+    assert.equal(await readFile(app.file("log.md"), "utf8"), before["log.md"]);
+    assert.equal(await readFile(app.file("core/pending.md"), "utf8"), pending);
+  });
+
   test("nested dream cancellation reaches the model without aborting the parent or committing its reply", async () => {
     const child = new AbortController();
     const started = deferred<void>();

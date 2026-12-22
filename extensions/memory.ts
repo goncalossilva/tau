@@ -1,4 +1,4 @@
-import type { Api, Model, Usage, UserMessage } from "@earendil-works/pi-ai";
+import type { Usage, UserMessage } from "@earendil-works/pi-ai";
 import {
   defineTool,
   withFileMutationQueue,
@@ -210,10 +210,6 @@ type AutoDreamTrigger = "session_start" | "session_compact";
 
 type AutoDreamState = {
   promise: Promise<void> | null;
-};
-
-type ModelSelection = {
-  model: Model<Api>;
 };
 
 class MemoryReadmeMissingError extends Error {
@@ -441,10 +437,13 @@ async function runMemoryDream(
     };
   }
 
-  const selection = await selectDreamModel(ctx);
-  signal?.throwIfAborted();
+  const model = ctx.model;
+  if (!model) {
+    throw new Error("No active model selected for memory dream.");
+  }
+
   const response = await ctx.modelRegistry.complete(
-    selection.model,
+    model,
     {
       systemPrompt: MEMORY_DREAM_SYSTEM_PROMPT,
       messages: [buildDreamUserMessage(snapshot.replay, reason)],
@@ -458,7 +457,10 @@ async function runMemoryDream(
   }
 
   if (response.stopReason === "error") {
-    throw new Error("Memory dream failed.");
+    // Pi exposes only unstructured error text, which may contain secrets or prompt content.
+    throw new Error(
+      `Memory dream failed for ${model.provider}/${model.id}. Check provider settings or sign in again with /login.`,
+    );
   }
 
   const rawText = response.content
@@ -999,19 +1001,6 @@ function buildDreamUserMessage(replay: DreamReplay, reason?: string): UserMessag
     content: [{ type: "text", text: prompt }],
     timestamp: Date.now(),
   };
-}
-
-async function selectDreamModel(ctx: ExtensionContext): Promise<ModelSelection> {
-  if (!ctx.model) {
-    throw new Error("No active model selected for memory dream.");
-  }
-
-  const auth = await ctx.modelRegistry.getApiKeyAndHeaders(ctx.model);
-  if (!auth.ok) {
-    throw new Error("error" in auth ? auth.error : "Memory dream is missing model auth.");
-  }
-
-  return { model: ctx.model };
 }
 
 function parseDreamOutput(rawText: string, pendingItems: PendingItem[]): DreamOutput {
