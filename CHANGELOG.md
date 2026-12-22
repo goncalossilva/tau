@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog 2.0.0](https://keepachangelog.com/en/2.
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-22
+
 ### Changed
 
 - Pi 1.5.0 and newer can now show Tau release notes under **Extension Updates**. The first launch with a bundled changelog records the current version silently.

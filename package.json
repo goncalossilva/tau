@@ -1,6 +1,6 @@
 {
   "name": "tau",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "description": "Batteries-included Pi distribution source repository",
   "license": "MIT",
