@@ -172,8 +172,8 @@ function createToolDisplayRenderers(
           ...context,
           lastComponent: component.nativeComponent,
         });
-        component.setPaddingX(base.renderShell === "self" ? context.outputPad : 0);
-        component.setText(formatMinimalResult(name, result, options, theme, context));
+        component.summary.setPaddingX(base.renderShell === "self" ? context.outputPad : 0);
+        component.summary.setText(formatMinimalResult(name, result, options, theme, context));
         return component;
       }
 
@@ -258,9 +258,18 @@ class MinimalCallComponent implements Component {
   }
 }
 
-class MinimalResultComponent extends Text {
-  constructor(public nativeComponent: Component | undefined) {
-    super("", 0, 0);
+class MinimalResultComponent implements Component {
+  readonly summary = new Text("", 0, 0);
+
+  constructor(public nativeComponent: Component | undefined) {}
+
+  render(width: number): readonly string[] {
+    return this.summary.render(width);
+  }
+
+  invalidate(): void {
+    this.summary.invalidate();
+    this.nativeComponent?.invalidate();
   }
 }
 

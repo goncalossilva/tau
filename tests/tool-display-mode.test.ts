@@ -24,6 +24,7 @@ import {
   type KeybindingsManager,
 } from "@earendil-works/pi-coding-agent";
 import {
+  Box,
   KeybindingsManager as TuiKeybindingsManager,
   Loader,
   TUI_KEYBINDINGS,
@@ -1027,8 +1028,11 @@ describe("tool-display-mode", { concurrency: false }, () => {
             async execute() {
               return { content: [{ type: "text", text: "Recipe withheld." }], details: undefined };
             },
-            renderResult() {
-              return new Text("Private shell policy: ask the chef.", 0, 0);
+            renderResult(_result, _options, theme, { lastComponent }) {
+              if (lastComponent) return lastComponent;
+              const box = new Box(0, 0, (line) => theme.bg("customMessageBg", line));
+              box.addChild(new Text("Private shell policy: ask the chef.", 0, 0));
+              return box;
             },
           });
         },
@@ -1047,6 +1051,18 @@ describe("tool-display-mode", { concurrency: false }, () => {
     assert.doesNotMatch(screen(row), /↳/);
     row.setExpanded(false);
     assert.match(screen(row), /↳ 1 line/);
+
+    initTheme("light", false);
+    try {
+      row.invalidate();
+      row.setExpanded(true);
+      assert.ok(
+        row.render(100).join("\n").includes(app.ui.theme.getBgAnsi("customMessageBg")),
+        "the hidden result must pick up the new theme before expansion",
+      );
+    } finally {
+      initTheme("dark", false);
+    }
   });
 
   test("summarizes real Websearch results without clipping queries or replacing native expansion", async () => {

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog 2.0.0](https://keepachangelog.com/en/2.
 
 ## [Unreleased]
 
+### Fixed
+
+- Apply theme changes to custom tool results when expanding them from minimal mode.
+
 ## [0.5.0] - 2026-12-14
 
 ### Added
