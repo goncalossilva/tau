@@ -1,4 +1,4 @@
-import type { Api, Model, UserMessage } from "@earendil-works/pi-ai";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import {
   BorderedLoader,
   SessionManager,
@@ -140,10 +140,7 @@ Rules:
 
 type InsightScope = "current" | "project" | "all";
 
-type ConfiguredModelSelection = {
-  model: Model<Api>;
-  modelRegistry: ExtensionCommandContext["modelRegistry"];
-};
+type CompleteText = (systemPrompt: string, userPrompt: string, action: string) => Promise<string>;
 
 type ReadonlySessionManager = Pick<
   SessionManager,
@@ -161,9 +158,11 @@ type SessionTarget = {
   manager?: ReadonlySessionManager;
 };
 
-type SessionRuntime = {
-  manager: ReadonlySessionManager;
+type LoadedSession = {
+  meta: SessionMeta;
   transcript?: NormalizedTranscript;
+  cacheInfo: SessionCacheInfo;
+  cacheHit: boolean;
 };
 
 type SessionCacheInfo = {
@@ -286,7 +285,7 @@ type InsightsAggregate = {
 type InsightsResult = {
   scope: InsightScope;
   generatedAt: string;
-  modelId?: string;
+  modelId: string;
   aggregate: InsightsAggregate;
   reportMarkdown: string;
 };
@@ -307,6 +306,8 @@ class AbortError extends Error {
     this.name = "AbortError";
   }
 }
+
+class ModelSetupError extends Error {}
 
 class InsightsReportComponent implements Component {
   private readonly markdown: Markdown;
@@ -451,7 +452,7 @@ class InsightsReportComponent implements Component {
 
     const metadata = [
       `${this.result.aggregate.scope} scope · ${formatCount(this.result.aggregate.sessionsAnalyzed)} analyzed · ${formatCount(this.result.aggregate.sessionsWithFacets)} classified`,
-      `${this.result.modelId ?? "current model"} · generated ${formatIsoShort(this.result.generatedAt)}`,
+      `${this.result.modelId} · generated ${formatIsoShort(this.result.generatedAt)}`,
     ];
     const lines = [
       ...metadata.flatMap((line) => wrapTextWithAnsi(this.theme.fg("muted", line), contentWidth)),
@@ -511,11 +512,13 @@ async function runInsightsCommand(
     return;
   }
 
-  let aborted = false;
-  let caughtError: unknown;
-  const selectionPromise = getConfiguredModelSelection(ctx);
+  const model = ctx.model;
+  if (!model) {
+    ctx.ui.notify("No configured Pi model is available for /insights", "error");
+    return;
+  }
 
-  const result = await ctx.ui.custom<InsightsResult | null>((tui, theme, _kb, done) => {
+  const result = await ctx.ui.custom<InsightsResult | Error>((tui, theme, _kb, done) => {
     const loader = new BorderedLoader(tui, theme, "Analyzing sessions...");
     const progress: ProgressState = {
       stage: "resolve",
@@ -526,64 +529,34 @@ async function runInsightsCommand(
     };
 
     const startedAt = Date.now();
-    let interval: NodeJS.Timeout | null = null;
-
-    const renderMessage = (): string => {
+    const updateLoader = () => {
       const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
-      return renderProgressMessage(progress, elapsed);
+      setBorderedLoaderMessage(loader, renderProgressMessage(progress, elapsed));
     };
+    updateLoader();
+    const interval = setInterval(updateLoader, 1000);
 
-    const stopTicker = () => {
-      if (interval) {
-        clearInterval(interval);
-        interval = null;
-      }
-    };
-
-    setBorderedLoaderMessage(loader, renderMessage());
-    interval = setInterval(() => {
-      setBorderedLoaderMessage(loader, renderMessage());
-    }, 1000);
-
-    loader.onAbort = () => {
-      aborted = true;
-      stopTicker();
-      done(null);
-    };
-
+    // Escape aborts the loader's signal. Keep the dialog open until the pipeline settles.
     void (async () => {
+      let outcome: InsightsResult | Error;
       try {
-        const selection = await selectionPromise;
-        const runResult = await runInsightsPipeline(
-          parsed.scope,
-          ctx,
-          selection,
-          loader.signal,
-          (update) => {
-            Object.assign(progress, update);
-          },
-        );
-        stopTicker();
-        if (!aborted) done(runResult);
+        outcome = await runInsightsPipeline(parsed.scope, ctx, model, loader.signal, (update) => {
+          Object.assign(progress, update);
+        });
       } catch (error) {
-        stopTicker();
-        caughtError = error;
-        if (!aborted) done(null);
+        outcome = error instanceof Error ? error : new Error("Failed to analyze sessions");
+      } finally {
+        clearInterval(interval);
       }
+      done(loader.signal.aborted ? new AbortError() : outcome);
     })();
 
     return loader;
   });
 
-  if (!result) {
-    if (aborted || isAbortError(caughtError)) {
-      ctx.ui.notify("Cancelled", "info");
-      return;
-    }
-
-    const message =
-      caughtError instanceof Error ? caughtError.message : "Failed to analyze sessions";
-    ctx.ui.notify(message, "error");
+  if (result instanceof Error) {
+    if (isAbortError(result)) ctx.ui.notify("Cancelled", "info");
+    else ctx.ui.notify(result.message, "error");
     return;
   }
 
@@ -628,22 +601,56 @@ async function saveInsightsReport(reportMarkdown: string, generatedAt: string): 
 async function runInsightsPipeline(
   scope: InsightScope,
   ctx: ExtensionCommandContext,
-  selection: ConfiguredModelSelection | null,
+  model: Model<Api>,
   signal: AbortSignal,
   onProgress: (update: Partial<ProgressState>) => void,
 ): Promise<InsightsResult> {
-  if (!selection) {
-    throw new Error("No configured Pi model is available for /insights");
-  }
-
   const targets = await listTargets(scope, ctx, signal, onProgress);
   throwIfAborted(signal);
+
+  const completeText: CompleteText = async (systemPrompt, userPrompt, action) => {
+    throwIfAborted(signal);
+    let prepared = false;
+    const response = await ctx.modelRegistry.complete(
+      model,
+      {
+        systemPrompt,
+        messages: [
+          { role: "user", content: [{ type: "text", text: userPrompt }], timestamp: Date.now() },
+        ],
+      },
+      {
+        signal,
+        // Pi assembles headers after authentication, before dispatch. A setup failure
+        // applies to every session; don't retry it or parse potentially sensitive error text.
+        transformHeaders(headers) {
+          prepared = true;
+          return headers;
+        },
+      },
+    );
+    if (response.stopReason === "aborted") throw new AbortError();
+    throwIfAborted(signal);
+    if (response.stopReason === "error") {
+      if (!prepared) {
+        throw new ModelSetupError(
+          `Could not prepare a request for ${model.provider}/${model.id}. Check model credentials and provider settings.`,
+        );
+      }
+      throw new Error(`${action} failed for ${model.provider}/${model.id}.`);
+    }
+    const text = response.content
+      .filter((item) => item.type === "text")
+      .map((item) => item.text)
+      .join("\n")
+      .trim();
+    if (!text) throw new Error(`${action} returned no text`);
+    return text;
+  };
 
   const analyses: SessionAnalysis[] = [];
   let metaCacheHits = 0;
   let facetCacheHits = 0;
-  let facetAttempts = 0;
-  let facetFailures = 0;
   let lastFacetError: unknown;
 
   for (let index = 0; index < targets.length; index++) {
@@ -657,85 +664,48 @@ async function runInsightsPipeline(
     });
 
     const target = targets[index]!;
+    let loaded: LoadedSession;
     try {
-      const loaded = await loadOrExtractMeta(target, signal);
-      if (loaded.cacheHit) metaCacheHits++;
-      onProgress({ metaCacheHits, facetCacheHits });
-      if (!loaded.meta || loaded.meta.isTrivial) continue;
-
-      let facet: SessionFacet | undefined;
-      facetAttempts++;
-      onProgress({
-        stage: "facets",
-        current: index + 1,
-        total: targets.length,
-        metaCacheHits,
-        facetCacheHits,
-      });
-
-      try {
-        const classified = await loadOrExtractFacet(
-          target,
-          loaded.meta,
-          loaded.cacheInfo,
-          loaded.runtime,
-          selection,
-          signal,
-        );
-        if (classified.cacheHit) {
-          facetCacheHits++;
-          onProgress({ facetCacheHits });
-        }
-        facet = classified.facet;
-      } catch (error) {
-        if (isAbortError(error)) throw error;
-        facetFailures++;
-        lastFacetError = error;
-      } finally {
-        if (loaded.runtime) {
-          loaded.runtime.transcript = undefined;
-        }
-      }
-
-      analyses.push(facet ? { meta: loaded.meta, facet } : { meta: loaded.meta });
+      loaded = await loadOrExtractMeta(target, signal);
     } catch (error) {
       if (isAbortError(error)) throw error;
       // Skip malformed or unreadable sessions.
       continue;
     }
-  }
+    if (loaded.cacheHit) onProgress({ metaCacheHits: ++metaCacheHits });
+    if (loaded.meta.isTrivial) continue;
 
-  if (analyses.length === 0) {
-    const aggregate = buildAggregate(scope, targets.length, analyses);
-    return {
-      scope,
-      generatedAt: new Date().toISOString(),
-      modelId: selection.model.id,
-      aggregate,
-      reportMarkdown: buildDeterministicReport(aggregate),
-    };
-  }
-
-  if (facetAttempts > 0 && facetFailures === facetAttempts && lastFacetError) {
-    throw lastFacetError;
+    onProgress({ stage: "facets" });
+    const analysis: SessionAnalysis = { meta: loaded.meta };
+    try {
+      const classified = await loadOrExtractFacet(target, loaded, completeText, signal);
+      if (classified.cacheHit) onProgress({ facetCacheHits: ++facetCacheHits });
+      analysis.facet = classified.facet;
+    } catch (error) {
+      if (isAbortError(error) || error instanceof ModelSetupError) throw error;
+      lastFacetError = error;
+    }
+    analyses.push(analysis);
   }
 
   throwIfAborted(signal);
   onProgress({ stage: "aggregate", current: 1, total: 1, metaCacheHits, facetCacheHits });
   const aggregate = buildAggregate(scope, targets.length, analyses);
-
-  throwIfAborted(signal);
-  onProgress({ stage: "synthesize", current: 1, total: 1, metaCacheHits, facetCacheHits });
+  if (!aggregate.sessionsWithFacets && lastFacetError) throw lastFacetError;
 
   let reportMarkdown = buildDeterministicReport(aggregate);
   if (aggregate.sessionsWithFacets > 0) {
+    onProgress({ stage: "synthesize" });
     try {
-      reportMarkdown = await synthesizeReport(aggregate, selection, signal);
+      reportMarkdown = await synthesizeReport(aggregate, completeText);
     } catch (error) {
       if (isAbortError(error)) throw error;
+      throwIfAborted(signal);
       reportMarkdown = prependReportNotice(
-        buildDeterministicReport(aggregate),
-        "Final synthesis failed. Showing deterministic fallback.",
+        reportMarkdown,
+        error instanceof ModelSetupError
+          ? `Final synthesis failed. Showing deterministic fallback. ${error.message}`
+          : "Final synthesis failed. Showing deterministic fallback.",
       );
     }
   }
@@ -743,7 +713,7 @@ async function runInsightsPipeline(
   return {
     scope,
     generatedAt: new Date().toISOString(),
-    modelId: selection.model.id,
+    modelId: model.id,
     aggregate,
     reportMarkdown,
   };
@@ -800,16 +770,6 @@ function describeScope(scope: InsightScope): string {
   }
 }
 
-async function getConfiguredModelSelection(
-  ctx: Pick<ExtensionCommandContext, "model" | "modelRegistry">,
-): Promise<ConfiguredModelSelection | null> {
-  if (!ctx.model) return null;
-
-  const auth = await ctx.modelRegistry.getApiKeyAndHeaders(ctx.model);
-  if (!auth.ok) return null;
-  return { model: ctx.model, modelRegistry: ctx.modelRegistry };
-}
-
 async function listTargets(
   scope: InsightScope,
   ctx: ExtensionCommandContext,
@@ -842,12 +802,7 @@ async function listTargets(
 async function loadOrExtractMeta(
   target: SessionTarget,
   signal: AbortSignal,
-): Promise<{
-  meta: SessionMeta | null;
-  cacheInfo: SessionCacheInfo;
-  cacheHit: boolean;
-  runtime?: SessionRuntime;
-}> {
+): Promise<LoadedSession> {
   const cacheInfo = await getCacheInfo(target);
 
   if (cacheInfo.cacheKey && cacheInfo.fingerprint) {
@@ -869,22 +824,15 @@ async function loadOrExtractMeta(
     }
   }
 
-  return {
-    meta: extracted.meta,
-    cacheInfo,
-    cacheHit: false,
-    runtime: extracted.transcript ? { manager, transcript: extracted.transcript } : undefined,
-  };
+  return { ...extracted, cacheInfo, cacheHit: false };
 }
 
 async function loadOrExtractFacet(
   target: SessionTarget,
-  meta: SessionMeta,
-  cacheInfo: SessionCacheInfo,
-  runtime: SessionRuntime | undefined,
-  selection: ConfiguredModelSelection,
+  { meta, cacheInfo, transcript }: LoadedSession,
+  completeText: CompleteText,
   signal: AbortSignal,
-): Promise<{ facet?: SessionFacet; cacheHit: boolean }> {
+): Promise<{ facet: SessionFacet; cacheHit: boolean }> {
   if (cacheInfo.cacheKey) {
     const cached = await readFacetCache(cacheInfo.cacheKey, meta.fingerprint);
     if (cached) {
@@ -893,12 +841,12 @@ async function loadOrExtractFacet(
   }
 
   throwIfAborted(signal);
-  const manager = runtime?.manager ?? (await openTargetSession(target));
-  const transcript =
-    runtime?.transcript ??
-    buildNormalizedTranscript(manager.getEntries(), manager.getLeafId(), meta);
+  if (!transcript) {
+    const manager = await openTargetSession(target);
+    transcript = buildNormalizedTranscript(manager.getEntries(), manager.getLeafId(), meta);
+  }
   const preparedTranscript = prepareTranscriptForFacet(transcript);
-  const facet = await extractFacet(meta, preparedTranscript, selection, signal);
+  const facet = await extractFacet(meta, preparedTranscript, completeText);
 
   if (cacheInfo.cacheKey) {
     try {
@@ -1281,11 +1229,8 @@ function reduceTranscriptBlock(text: string, maxChars: number): string | undefin
 async function extractFacet(
   meta: SessionMeta,
   transcript: PreparedTranscript,
-  selection: ConfiguredModelSelection,
-  signal: AbortSignal,
+  completeText: CompleteText,
 ): Promise<SessionFacet> {
-  throwIfAborted(signal);
-
   const userPrompt = [
     "Session metadata:",
     formatMetaForFacetPrompt(meta),
@@ -1299,40 +1244,8 @@ async function extractFacet(
     "</session>",
   ].join("\n");
 
-  const userMessage: UserMessage = {
-    role: "user",
-    content: [{ type: "text", text: userPrompt }],
-    timestamp: Date.now(),
-  };
-
-  const response = await selection.modelRegistry.complete(
-    selection.model,
-    {
-      systemPrompt: FACET_SYSTEM_PROMPT,
-      messages: [userMessage],
-    },
-    { signal },
-  );
-
-  if (response.stopReason === "aborted") {
-    throw new AbortError();
-  }
-
-  if (response.stopReason === "error") {
-    throw new Error("Session facet extraction failed");
-  }
-
-  const rawText = response.content
-    .filter((item): item is { type: "text"; text: string } => item.type === "text")
-    .map((item) => item.text)
-    .join("\n")
-    .trim();
-
-  if (!rawText) {
-    throw new Error("Session facet extraction returned no text");
-  }
-
-  return validateFacet(parsePossiblyWrappedJson(rawText), meta.fingerprint);
+  const text = await completeText(FACET_SYSTEM_PROMPT, userPrompt, "Session facet extraction");
+  return validateFacet(parsePossiblyWrappedJson(text), meta.fingerprint);
 }
 
 function buildAggregate(
@@ -1428,11 +1341,8 @@ function buildAggregate(
 
 async function synthesizeReport(
   aggregate: InsightsAggregate,
-  selection: ConfiguredModelSelection,
-  signal: AbortSignal,
+  completeText: CompleteText,
 ): Promise<string> {
-  throwIfAborted(signal);
-
   const payload = {
     schemaVersion: SYNTHESIS_PROMPT_VERSION,
     scope: aggregate.scope,
@@ -1462,45 +1372,8 @@ async function synthesizeReport(
     },
   };
 
-  const userMessage: UserMessage = {
-    role: "user",
-    content: [
-      {
-        type: "text",
-        text: `Analyze this aggregate Pi session data and write the report.\n\n${JSON.stringify(payload, null, 2)}`,
-      },
-    ],
-    timestamp: Date.now(),
-  };
-
-  const response = await selection.modelRegistry.complete(
-    selection.model,
-    {
-      systemPrompt: SYNTHESIS_SYSTEM_PROMPT,
-      messages: [userMessage],
-    },
-    { signal },
-  );
-
-  if (response.stopReason === "aborted") {
-    throw new AbortError();
-  }
-
-  if (response.stopReason === "error") {
-    throw new Error("Final report synthesis failed");
-  }
-
-  const markdown = response.content
-    .filter((item): item is { type: "text"; text: string } => item.type === "text")
-    .map((item) => item.text)
-    .join("\n")
-    .trim();
-
-  if (!markdown) {
-    throw new Error("Final report synthesis returned no text");
-  }
-
-  return markdown;
+  const prompt = `Analyze this aggregate Pi session data and write the report.\n\n${JSON.stringify(payload, null, 2)}`;
+  return await completeText(SYNTHESIS_SYSTEM_PROMPT, prompt, "Final report synthesis");
 }
 
 function buildDeterministicReport(aggregate: InsightsAggregate): string {

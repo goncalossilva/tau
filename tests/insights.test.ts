@@ -188,6 +188,7 @@ describe("insights", { concurrency: false }, () => {
     assert.deepEqual(synthesisPayload(ui.requests.at(-1)!), aggregate);
     const fallback = await readFile(await savedReport(directory), "utf8");
     assert.match(fallback, /synthesis failed.*deterministic fallback/i);
+    assert.doesNotMatch(fallback, /Fixture gateway down/);
     assert.match(fallback, /Sessions analyzed: 2/);
     assert.ok(fallback.includes(`${instruction} — repeated in 2 sessions`));
     assert.deepEqual(
@@ -198,6 +199,58 @@ describe("insights", { concurrency: false }, () => {
     assert.equal(ui.session.pendingMessageCount, 0);
     assert.equal(ui.session.model?.id, fixtureModel.id);
     assert.ok(ui.notifications.every((notice) => notice.type === "info"));
+  });
+
+  test("resolves credentials only for model requests and reports auth failures without leaking their contents", async () => {
+    const history = SessionManager.create(cwd, sessions);
+    history.appendMessage({
+      role: "user",
+      content: "Help keep the café online.",
+      timestamp: Date.now(),
+    });
+    history.appendMessage(assistantMessage("Let's investigate."));
+    ui = await openInsights(directory, history, extension, failures, (context) => {
+      if (isSynthesis(context)) return assistantMessage(report);
+      if (requestText(context).includes("Reboot the milk frother")) {
+        return { ...assistantMessage(""), stopReason: "error", errorMessage: "Input too long" };
+      }
+      return facet("Repair the espresso queue");
+    });
+    const auth = ui.session.modelRuntime.getProvider(fixtureModel.provider)!.auth.apiKey!;
+    const resolution = mock.method(auth, "resolve");
+    resolution.mock.mockImplementationOnce(async () => {
+      throw new Error("Fixture credential was rejected: CAFE_SECRET");
+    });
+
+    await ui.run("scope=current");
+    const trivialReport = await savedReport(directory);
+    assert.match(await readFile(trivialReport, "utf8"), /no sessions met the minimum threshold/i);
+    assert.equal(resolution.mock.callCount(), 0, "a local report doesn't need credentials");
+
+    mock.timers.tick(61_000);
+    history.appendMessage({
+      role: "user",
+      content: "Repair the espresso queue.",
+      timestamp: Date.now(),
+    });
+    history.appendMessage(assistantMessage("The repair is ready."));
+    conversation(cwd, sessions, "Reboot the milk frother.");
+    await ui.session.prompt("/insights scope=project", { source: "interactive" });
+    await ui.session.waitForIdle();
+    assert.equal(resolution.mock.callCount(), 1, "don't retry failed setup for each session");
+    assert.equal(ui.requests.length, 0, "failed authentication must not reach the provider");
+    assert.equal(await savedReport(directory), trivialReport);
+    const notice = ui.notifications.at(-1)!;
+    assert.equal(notice.type, "error");
+    assert.ok(notice.message.includes(`${fixtureModel.provider}/${fixtureModel.id}`));
+    assert.match(notice.message, /check model credentials/i);
+    assert.doesNotMatch(notice.message, /CAFE_SECRET/);
+
+    await ui.run("scope=project");
+    assert.equal(ui.requests.length, 3, "one bad transcript doesn't prevent a partial report");
+    assert.equal(synthesisPayload(ui.requests.at(-1)!).sessionsWithFacets, 1);
+    assert.equal(resolution.mock.callCount(), 4, "one resolution per request, no preflight");
+    assert.equal(await readFile(await savedReport(directory), "utf8"), `${report.trimEnd()}\n`);
   });
 
   test("counts branch-local usage without changing conversation counts and invalidates only stale metadata", async () => {
@@ -538,8 +591,12 @@ describe("insights", { concurrency: false }, () => {
         scope === "all" ? path.join(getAgentDir(), "sessions", "espresso") : sessions,
         "Review café habits",
       );
-      let loader!: BorderedLoader;
+      let loader: BorderedLoader | undefined;
       let listing: Promise<unknown> | undefined;
+      let discoverySignal: AbortSignal | undefined;
+      const cancelDiscovery = () => {
+        if (loader && listing) press(loader, "\x1b");
+      };
       ui = await openInsights(
         directory,
         history,
@@ -554,6 +611,7 @@ describe("insights", { concurrency: false }, () => {
             "cancelled discovery never mounts a report",
           );
           loader = component;
+          cancelDiscovery();
         },
       );
       // Observe the public boundary, retaining native filesystem discovery and cancellation.
@@ -561,9 +619,9 @@ describe("insights", { concurrency: false }, () => {
       const listAll = SessionManager.listAll.bind(SessionManager);
       if (scope === "project") {
         mock.method(SessionManager, "list", (...args: Parameters<typeof SessionManager.list>) => {
-          assert.equal(args[3], loader.signal);
+          discoverySignal = args[3];
           listing = list(...args);
-          press(loader, "\x1b");
+          cancelDiscovery();
           return listing;
         });
       } else {
@@ -571,9 +629,9 @@ describe("insights", { concurrency: false }, () => {
           SessionManager,
           "listAll",
           (progress: Parameters<typeof SessionManager.list>[2], signal?: AbortSignal) => {
-            assert.equal(signal, loader.signal);
+            discoverySignal = signal;
             listing = listAll(progress, signal);
-            press(loader, "\x1b");
+            cancelDiscovery();
             return listing;
           },
         );
@@ -582,6 +640,8 @@ describe("insights", { concurrency: false }, () => {
       await ui.session.prompt(`/insights scope=${scope}`, { source: "interactive" });
       await ui.session.waitForIdle();
       assert.ok(listing, "cancellation occurs after native discovery starts");
+      assert.ok(loader);
+      assert.equal(discoverySignal, loader.signal);
       await assert.rejects(listing, { name: "AbortError" });
       assert.deepEqual(ui.requests, []);
       assert.equal(ui.notifications.length, 1);
@@ -594,6 +654,43 @@ describe("insights", { concurrency: false }, () => {
       assert.deepEqual(await readFile(history.getSessionFile()!), before);
     });
   }
+
+  test("Escape cancels request-time authentication without sending session data", async () => {
+    const history = conversation(cwd, sessions, "Review café habits");
+    let loader!: BorderedLoader;
+    ui = await openInsights(
+      directory,
+      history,
+      extension,
+      failures,
+      () => assert.fail("Cancelled authentication must not request model work"),
+      (component) => {
+        assert.ok(component instanceof BorderedLoader);
+        loader = component;
+      },
+    );
+    const auth = ui.session.modelRuntime.getProvider(fixtureModel.provider)!.auth.apiKey!;
+    let authSignal: AbortSignal | undefined;
+    const resolution = mock.method(
+      auth,
+      "resolve",
+      async ({ signal }: Parameters<typeof auth.resolve>[0]) => {
+        authSignal = signal;
+        press(loader, "\x1b");
+        signal.throwIfAborted();
+        return undefined;
+      },
+    );
+    await ui.session.prompt("/insights scope=current", { source: "interactive" });
+    await ui.session.waitForIdle();
+    assert.equal(resolution.mock.callCount(), 1);
+    assert.equal(authSignal?.aborted, true);
+    assert.deepEqual(ui.requests, []);
+    assert.equal(ui.notifications.length, 1);
+    assert.equal(ui.notifications[0].type, "info");
+    assert.match(ui.notifications[0].message, /cancel/i);
+    assert.ok(!(await readdir(directory)).some((file) => file.startsWith("tau-insights-")));
+  });
 
   test("headless mode declines without mounting terminal UI or generating a report", async () => {
     const history = conversation(cwd, sessions, "Review café habits");

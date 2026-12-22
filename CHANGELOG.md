@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog 2.0.0](https://keepachangelog.com/en/2.
 
 ## [Unreleased]
 
+### Changed
+
+- `/insights` now looks up credentials only when making a model request. Cancelling the operation also stops waiting for credentials.
+
 ### Fixed
 
 - Apply theme changes to custom tool results when expanding them from minimal mode.
