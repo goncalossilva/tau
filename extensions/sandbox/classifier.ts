@@ -81,7 +81,7 @@ type Selection = string | false | undefined;
 type Select = ExtensionContext["ui"]["select"];
 type Candidate = { id: string; model: ClassifierModel<ClassifierApi> } | { id: typeof GUARDIAN_ID };
 
-const GUARDIAN_ID = "openai-codex/guardian";
+const GUARDIAN_ID = "tau/openai-codex/guardian";
 const ENTRY_TYPE = "sandbox-classifier";
 const TIMEOUT_MS = 15_000;
 const MAX_INPUT_BYTES = 24_000;

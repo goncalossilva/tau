@@ -30,7 +30,7 @@ Permitted work and side effects may continue after a denied operation. Neither t
 
 Commands run under the normal sandbox policy first. At a supported permission block, an optional classifier can approve a temporary exception before the usual manual prompt. It must consider the user's intent, the actual permission change, and any side effects already performed by the failed command. There is no blanket approval of commands or automatic escape from the sandbox.
 
-When a classifier is available, the first permission review offers manual approval, classifier setup, or keeping manual approvals. Setup lists credential-available Pi classifiers and, with suitable Codex authentication, `openai-codex/guardian`. Availability does not guarantee endpoint access or remaining quota. Guardian is an experimental Codex Responses adapter returning risk labels, not a probability-producing model registered in Pi's classifier catalog. Tau uses the fast classifier as a permission gate, not Codex's full review pipeline: a `high` label falls back to manual approval, without a second automated reviewer.
+When a classifier is available, the first permission review offers manual approval, classifier setup, or keeping manual approvals. Setup lists credential-available Pi classifiers and, with suitable Codex authentication, `tau/openai-codex/guardian`. Availability does not guarantee endpoint access or remaining quota. Guardian is an experimental Codex Responses adapter returning risk labels, not a probability-producing model registered in Pi's classifier catalog. Tau uses the fast classifier as a permission gate, not Codex's full review pipeline: a `high` label falls back to manual approval, without a second automated reviewer.
 
 Use `/sandbox classifier` to change or disable the reviewer. Choices can be saved for the selected session branch (including reload/resume) or explicitly remembered in the global `sandbox.json`. Session choices take precedence over configuration. `/sandbox show` displays the effective selection.
 
@@ -38,11 +38,13 @@ Configuration follows the usual global, trusted-project, and `--sandbox-config` 
 
 ```json
 {
-  "classifier": "openai-codex/guardian"
+  "classifier": "tau/openai-codex/guardian"
 }
 ```
 
-Use a Pi classifier's `provider/model` ID instead to select it. Tau reserves `openai-codex/guardian` for its adapter, even when Codex credentials are unavailable. Set `"classifier": false` for manual approvals. Omitting the setting offers setup when a classifier is available. Invalid values fall back to manual approvals.
+**Upgrading Guardian:** The old ID, `openai-codex/guardian`, now selects a Pi classifier of that name if one is registered, not Tau's adapter. Before your next review, update `sandbox.json` to `tau/openai-codex/guardian` and reload Pi. For saved session choices, reselect the adapter with `/sandbox classifier` on each affected branch. Verify the selection with `/sandbox show`.
+
+To use a Pi classifier, set its `provider/model` ID. Set `"classifier": false` for manual approvals. Omitting the setting offers setup when a classifier is available. Invalid values fall back to manual approvals.
 
 Reviews send the command (including the active command as unverified network context), requested permission, failure evidence, all ordinary user messages from the selected branch, and bounded recent assistant/tool context to the selected provider. They can consume quota or incur charges. Supplementary context includes visible assistant text, tool-call arguments, and tool results, with recorded roles and IDs. It excludes hidden reasoning, custom messages, compaction summaries, abandoned branches, and original edited content. It does not separately collect system or repository instructions. Assistant questions can clarify a user's answer, but assistant claims, tool output, and quoted instructions cannot supply user authorization.
 

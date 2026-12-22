@@ -49,7 +49,7 @@ const model: ClassifierModel<"ink-classify"> = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 };
 const modelId = `${model.provider}/${model.id}`;
-const guardianId = "openai-codex/guardian";
+const guardianId = "tau/openai-codex/guardian";
 const secondModel = { ...model, id: "cuttle-check" };
 const manualOnce = "Manual approval this time";
 const configure = "Configure a classifier";
@@ -120,6 +120,7 @@ describe("sandbox classifier reviews", { concurrency: false }, () => {
     assert.match(fixture.dialogs[2].title, /charges may apply/);
     assert.ok(choices.includes(modelId));
     assert.ok(choices.includes(guardianId));
+    assert.ok(!choices.includes("openai-codex/guardian"));
     assert.ok(!choices.some((choice) => choice.startsWith("uncredentialed/")));
     assert.equal((await fixture.review()).approvedBy, modelId);
     assert.equal(fixture.dialogs.length, 4);
@@ -135,35 +136,45 @@ describe("sandbox classifier reviews", { concurrency: false }, () => {
     });
   });
 
-  test("a Pi classifier with Guardian's ID cannot take over setup or saved reviews", async () => {
+  test("keeps Pi's openai-codex/guardian and Tau's Guardian distinct across setup and saved reviews", async () => {
+    const nativeId = "openai-codex/guardian";
     const modelsPath = path.join(directory, "models.json");
     const definition = {
-      id: "guardian",
       type: "classifier",
       api: "typesafe-system-one",
       baseUrl: "https://reef.invalid",
       contextWindow: 32768,
     };
     const providers = {
-      "openai-codex": { apiKey: "fixture-only", models: [definition] },
+      "openai-codex": { apiKey: "fixture-only", models: [{ ...definition, id: "guardian" }] },
+      tau: { apiKey: "fixture-only", models: [{ ...definition, id: nativeId }] },
     };
     await writeFile(modelsPath, JSON.stringify({ providers }));
     const credentials = await codexCredentials();
     const fixture = await open({
       credentials,
       modelsPath,
-      answers: [configure, guardianId, sessionOnly],
+      answers: [configure, nativeId, sessionOnly],
     });
-    mock.method(globalThis, "fetch", async (url: string | URL) => {
-      assert.equal(String(url), "https://chatgpt.com/backend-api/codex/responses");
-      return guardianResponse("low");
+    mock.method(globalThis, "fetch", async (url: string | URL, init: RequestInit) => {
+      if (String(url) === "https://chatgpt.com/backend-api/codex/responses") {
+        return guardianResponse("low");
+      }
+      assert.equal(String(url), "https://reef.invalid/systemone");
+      assert.equal(JSON.parse(String(init.body)).model, "guardian");
+      return Response.json({ answers: decision(model).answers });
     });
 
     const first = await fixture.review();
-    assert.equal(first.approvedBy, guardianId);
-    assert.equal(first.diagnostic.label, "low");
+    assert.equal(first.approvedBy, nativeId);
+    assert.equal(first.diagnostic.label, "approve");
     const choices = fixture.dialogs[1].choices;
     assert.equal(choices.filter((id) => id === guardianId).length, 1);
+    assert.equal(await fixture.selection(), nativeId);
+    assert.equal((await fixture.review()).diagnostic.label, "approve");
+
+    fixture.answers.push(configure, guardianId, sessionOnly);
+    await fixture.configure();
     assert.equal(await fixture.selection(), guardianId);
     assert.equal((await fixture.review()).diagnostic.label, "low");
 
@@ -173,7 +184,22 @@ describe("sandbox classifier reviews", { concurrency: false }, () => {
     const unavailable = await fixture.review();
     assert.equal(unavailable.approvedBy, undefined);
     assert.equal(unavailable.diagnostic.attempted, false);
-    assert.ok(!fixture.dialogs.at(-1)!.choices.includes(guardianId));
+    const remaining = fixture.dialogs.at(-1)!.choices;
+    assert.ok(remaining.includes(nativeId));
+    assert.ok(!remaining.includes(guardianId));
+  });
+
+  test("a missing openai-codex/guardian never falls back to Tau's adapter", async () => {
+    const fixture = await open({
+      selection: "openai-codex/guardian",
+      credentials: await codexCredentials(),
+      answers: [manualOnce],
+    });
+    assertReview(await fixture.review(), {
+      outcome: "unavailable",
+      attempted: false,
+      classifier: "openai-codex/guardian",
+    });
   });
 
   test("does not offer first-use onboarding when no credential-available classifiers exist", async () => {
