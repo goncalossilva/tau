@@ -18,13 +18,11 @@ const STATUS_SPINNER_INTERVAL_MS = 80;
 const STATUS_SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 export default function (pi: ExtensionAPI) {
-  let sessionName: string | undefined;
-  let sessionCwd: string | undefined;
   const activeTools = new Map<string, string>();
   let isWorking = false;
   let isCompacting = false;
   let frameIndex = 0;
-  let spinnerTimer: ReturnType<typeof setInterval> | undefined;
+  let spinner: { timer: ReturnType<typeof setInterval>; title: string } | undefined;
   let promptPending = false;
   let latestCtx: ExtensionContext | undefined;
   let currentSessionKey: string | undefined;
@@ -33,18 +31,10 @@ export default function (pi: ExtensionAPI) {
     ["subagent", new Set<string>()],
   ]);
 
-  function buildTitle(extra?: string, marker = "π"): string {
-    const cwd = sessionCwd ?? process.cwd();
-    const segments: string[] = [marker, path.basename(cwd)];
-    if (sessionName) segments.push(sessionName);
-    if (extra) segments.push(extra);
-    return segments.join(" · ");
-  }
-
-  function clearSpinnerTimer(): void {
-    if (!spinnerTimer) return;
-    clearInterval(spinnerTimer);
-    spinnerTimer = undefined;
+  function stopSpinner(): void {
+    if (!spinner) return;
+    clearInterval(spinner.timer);
+    spinner = undefined;
   }
 
   function currentFrame(): string {
@@ -58,10 +48,6 @@ export default function (pi: ExtensionAPI) {
   function advanceFrame(): void {
     const step = isCompacting ? -1 : 1;
     frameIndex = (frameIndex + step + STATUS_SPINNER_FRAMES.length) % STATUS_SPINNER_FRAMES.length;
-  }
-
-  function hasPendingPrompts(): boolean {
-    return promptPending;
   }
 
   function getActiveBackgroundRun(): string | undefined {
@@ -83,87 +69,31 @@ export default function (pi: ExtensionAPI) {
     return undefined;
   }
 
-  function renderWorkingTitle(ctx: ExtensionContext): void {
-    ctx.ui.setTitle(buildTitle(getWorkingExtra(), currentFrame()));
-  }
+  function syncTitle(ctx: ExtensionContext): void {
+    const busy = isBusy();
+    const segments = [path.basename(ctx.cwd)];
+    const sessionName = ctx.sessionManager.getSessionName();
+    if (sessionName) segments.push(sessionName);
+    const extra = busy ? getWorkingExtra() : undefined;
+    if (extra) segments.push(extra);
 
-  function renderPromptTitle(ctx: ExtensionContext): void {
-    const extra = isBusy() ? getWorkingExtra() : undefined;
-    ctx.ui.setTitle(buildTitle(extra, "?"));
-  }
+    const title = segments.join(" · ");
+    const marker = promptPending ? "?" : busy ? currentFrame() : "π";
+    ctx.ui.setTitle(`${marker} · ${title}`);
 
-  function renderActiveTitle(ctx: ExtensionContext): void {
-    if (hasPendingPrompts()) {
-      renderPromptTitle(ctx);
-      return;
+    if (promptPending || !busy) {
+      stopSpinner();
+    } else if (spinner) {
+      // Frequent tool changes must not restart the frame clock.
+      spinner.title = title;
+    } else {
+      const timer = setInterval(() => {
+        if (!spinner) return;
+        advanceFrame();
+        ctx.ui.setTitle(`${currentFrame()} · ${spinner.title}`);
+      }, STATUS_SPINNER_INTERVAL_MS);
+      spinner = { timer, title };
     }
-
-    if (isBusy()) {
-      renderWorkingTitle(ctx);
-      return;
-    }
-
-    ctx.ui.setTitle(buildTitle());
-  }
-
-  function startSpinnerTimer(ctx: ExtensionContext): void {
-    clearSpinnerTimer();
-    spinnerTimer = setInterval(() => {
-      if (!isBusy() || hasPendingPrompts()) return;
-      advanceFrame();
-      renderWorkingTitle(ctx);
-    }, STATUS_SPINNER_INTERVAL_MS);
-  }
-
-  function startSpinner(ctx: ExtensionContext): void {
-    clearSpinnerTimer();
-    isWorking = true;
-    activeTools.clear();
-    resetFrame();
-    renderActiveTitle(ctx);
-
-    if (!hasPendingPrompts()) {
-      startSpinnerTimer(ctx);
-    }
-  }
-
-  function stopSpinner(ctx: ExtensionContext): void {
-    isWorking = false;
-    activeTools.clear();
-    clearSpinnerTimer();
-
-    if (hasPendingPrompts()) {
-      renderActiveTitle(ctx);
-      return;
-    }
-
-    if (isBusy()) {
-      renderWorkingTitle(ctx);
-      startSpinnerTimer(ctx);
-      return;
-    }
-
-    renderActiveTitle(ctx);
-  }
-
-  function handlePromptStart(ctx: ExtensionContext): void {
-    clearSpinnerTimer();
-    renderActiveTitle(ctx);
-  }
-
-  function handlePromptEnd(ctx: ExtensionContext): void {
-    if (hasPendingPrompts()) {
-      renderActiveTitle(ctx);
-      return;
-    }
-
-    if (isBusy()) {
-      renderWorkingTitle(ctx);
-      startSpinnerTimer(ctx);
-      return;
-    }
-
-    renderActiveTitle(ctx);
   }
 
   function startCompaction(ctx: ExtensionContext, signal: AbortSignal): void {
@@ -171,106 +101,58 @@ export default function (pi: ExtensionAPI) {
     activeTools.clear();
     resetFrame();
     signal.addEventListener("abort", () => stopCompaction(ctx), { once: true });
-
-    renderActiveTitle(ctx);
-    if (!hasPendingPrompts()) {
-      startSpinnerTimer(ctx);
-    }
+    syncTitle(ctx);
   }
 
-  function stopCompaction(ctx: ExtensionContext, options?: { render?: boolean }): void {
+  function stopCompaction(ctx: ExtensionContext): void {
     if (!isCompacting) return;
-
     isCompacting = false;
-
-    if (options?.render === false) return;
-
-    if (isBusy()) {
-      renderActiveTitle(ctx);
-      if (!hasPendingPrompts()) {
-        startSpinnerTimer(ctx);
-      }
-      return;
-    }
-
-    clearSpinnerTimer();
-    renderActiveTitle(ctx);
-  }
-
-  function syncSessionTitle(ctx: ExtensionContext): void {
-    renderActiveTitle(ctx);
-  }
-
-  function handleBackgroundStart(ctx: ExtensionContext): void {
-    renderActiveTitle(ctx);
-    if (!hasPendingPrompts()) {
-      startSpinnerTimer(ctx);
-    }
-  }
-
-  function handleBackgroundEnd(ctx: ExtensionContext): void {
-    if (hasPendingPrompts()) {
-      renderActiveTitle(ctx);
-      return;
-    }
-
-    if (isBusy()) {
-      renderActiveTitle(ctx);
-      startSpinnerTimer(ctx);
-      return;
-    }
-
-    clearSpinnerTimer();
-    renderActiveTitle(ctx);
+    syncTitle(ctx);
   }
 
   pi.on("session_start", async (_event, ctx) => {
     if (!ctx.hasUI) return;
     latestCtx = ctx;
     currentSessionKey = getSessionKey(ctx);
-    sessionCwd = ctx.cwd;
-    sessionName = pi.getSessionName();
-    syncSessionTitle(ctx);
-    clearSpinnerTimer();
-    if (isBusy() && !hasPendingPrompts()) {
-      startSpinnerTimer(ctx);
-    }
+    syncTitle(ctx);
   });
 
-  pi.on("session_info_changed", (event, ctx) => {
+  pi.on("session_info_changed", (_event, ctx) => {
     if (!ctx.hasUI) return;
     latestCtx = ctx;
-    sessionName = event.name;
-    renderActiveTitle(ctx);
+    syncTitle(ctx);
   });
 
   pi.on("agent_start", async (_event, ctx) => {
     if (!ctx.hasUI) return;
     latestCtx = ctx;
-    stopCompaction(ctx, { render: false });
-    startSpinner(ctx);
+    isCompacting = false;
+    isWorking = true;
+    activeTools.clear();
+    resetFrame();
+    syncTitle(ctx);
   });
 
   pi.on("agent_settled", async (_event, ctx) => {
     if (!ctx.hasUI) return;
     latestCtx = ctx;
-    stopSpinner(ctx);
+    isWorking = false;
+    activeTools.clear();
+    syncTitle(ctx);
   });
 
   pi.on("tool_execution_start", async (event, ctx) => {
     if (!ctx.hasUI) return;
     activeTools.set(event.toolCallId, event.toolName);
     latestCtx = ctx;
-    if (!isWorking) return;
-    renderActiveTitle(ctx);
+    if (isWorking) syncTitle(ctx);
   });
 
   pi.on("tool_execution_end", async (event, ctx) => {
     if (!ctx.hasUI) return;
     activeTools.delete(event.toolCallId);
     latestCtx = ctx;
-    if (!isWorking) return;
-    renderActiveTitle(ctx);
+    if (isWorking) syncTitle(ctx);
   });
 
   pi.on("session_before_compact", async (event, ctx) => {
@@ -294,15 +176,13 @@ export default function (pi: ExtensionAPI) {
   pi.on("ui_prompt_start", async (_event, ctx) => {
     promptPending = true;
     latestCtx = ctx;
-    if (!ctx.hasUI) return;
-    handlePromptStart(ctx);
+    if (ctx.hasUI) syncTitle(ctx);
   });
 
   pi.on("ui_prompt_end", async (_event, ctx) => {
     promptPending = false;
     latestCtx = ctx;
-    if (!ctx.hasUI) return;
-    handlePromptEnd(ctx);
+    if (ctx.hasUI) syncTitle(ctx);
   });
 
   for (const [kind, sessions] of activeBackgroundSessions) {
@@ -313,7 +193,7 @@ export default function (pi: ExtensionAPI) {
 
       const ctx = latestCtx;
       if (!ctx || !ctx.hasUI || currentSessionKey !== sessionKey) return;
-      handleBackgroundStart(ctx);
+      syncTitle(ctx);
     });
 
     pi.events.on(`${kind}:end`, (data) => {
@@ -323,23 +203,19 @@ export default function (pi: ExtensionAPI) {
 
       const ctx = latestCtx;
       if (!ctx || !ctx.hasUI || currentSessionKey !== sessionKey) return;
-      handleBackgroundEnd(ctx);
+      syncTitle(ctx);
     });
   }
 
   pi.on("session_shutdown", async (_event, ctx) => {
-    clearSpinnerTimer();
+    stopSpinner();
     isWorking = false;
     isCompacting = false;
     activeTools.clear();
     promptPending = false;
     const sessionKey = getSessionKey(ctx);
     for (const sessions of activeBackgroundSessions.values()) sessions.delete(sessionKey);
-    if (currentSessionKey === sessionKey) {
-      currentSessionKey = undefined;
-      sessionCwd = undefined;
-      sessionName = undefined;
-    }
+    if (currentSessionKey === sessionKey) currentSessionKey = undefined;
     latestCtx = undefined;
   });
 }

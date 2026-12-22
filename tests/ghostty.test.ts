@@ -272,8 +272,12 @@ describe("ghostty", { concurrency: false }, () => {
       assertWorkingTitle(app.title, `octopus café · Night shift 🐙 · ${kind}`);
       neighbor.events.emit(`${kind}:start`, { sessionKey: other.getSessionFile() });
       assertWorkingTitle(neighbor.title, `moon bakery · Lunar croissants · ${kind}`);
+      const marker = app.title[0];
+      mock.timers.tick(50);
       app.session.setSessionName("");
       await app.waitForTitle((title) => title.endsWith(` · octopus café · ${kind}`));
+      mock.timers.tick(50);
+      assert.notEqual(app.title[0], marker, "title changes must not postpone the next frame");
       mock.timers.tick(1000);
       assertWorkingTitle(app.title, `octopus café · ${kind}`);
       assertWorkingTitle(neighbor.title, `moon bakery · Lunar croissants · ${kind}`);
