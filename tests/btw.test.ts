@@ -37,7 +37,12 @@ import btw from "../extensions/btw.js";
 import { deadline as workflowDeadline } from "./helpers/async.js";
 import { assistantMessage, createPiResources, fixtureModel, uiBoundary } from "./helpers/pi.js";
 
-const model = { ...fixtureModel, provider: "btw-fixture", reasoning: true };
+const model = {
+  ...fixtureModel,
+  provider: "btw-fixture",
+  reasoning: true,
+  headers: { "X-Route": "catalog-default" },
+};
 
 describe("btw", { concurrency: false }, () => {
   let directory: string;
@@ -96,6 +101,8 @@ describe("btw", { concurrency: false }, () => {
     await writeFile(file, menu);
     app = await openBtw(directory, history, failures);
     await app.session.navigateTree(branchPoint, { summarize: false });
+    const auth = app.session.modelRuntime.getProvider(model.provider)!.auth.apiKey!;
+    const resolution = mock.method(auth, "resolve");
     const before = await readFile(history.getSessionFile()!);
     const messages = structuredClone(app.session.messages);
     const tools = app.session.getActiveToolNames();
@@ -182,6 +189,13 @@ describe("btw", { concurrency: false }, () => {
     await prompt;
     const persisted = SessionManager.open(history.getSessionFile()!).buildSessionContext().messages;
     assert.deepEqual(persisted, app.session.messages, "resuming sees only the main conversation");
+    for (const turn of [mainRequest, request, followup]) {
+      assert.equal(turn.options?.headers?.["x-provider"], "fixture-tenant");
+      assert.equal(turn.options?.headers?.["x-model"], "fixture-deployment");
+      assert.equal(turn.options?.headers?.["x-route"], "configured-route");
+      assert.equal(turn.options?.headers?.["X-Route"], undefined);
+    }
+    assert.equal(resolution.mock.callCount(), 3, "one credential lookup per model request");
   });
 
   for (const compaction of ["none", "retain", "retain-none"] as const) {
@@ -387,6 +401,69 @@ describe("btw", { concurrency: false }, () => {
     });
   }
 
+  for (const lateResult of ["success", "failure"] as const) {
+    test(`reload stops waiting for credentials and ignores a late ${lateResult}`, async () => {
+      app = await openBtw(directory, history, failures);
+      const auth = app.session.modelRuntime.getProvider(model.provider)!.auth.apiKey!;
+      const entered = deferred<AbortSignal>();
+      const release = deferred<void>();
+      const resolution = mock.method(auth, "resolve");
+      resolution.mock.mockImplementationOnce(async ({ signal }) => {
+        entered.resolve(signal);
+        await release.promise;
+        if (lateResult === "failure") throw new Error("Expired aquarium pass");
+        return { auth: { apiKey: "late-key" } };
+      });
+      try {
+        await app.session.prompt("/btw Check the aquarium pass.");
+        const signal = await deadline(entered.promise);
+        await deadline(app.session.reload());
+        assert.equal(signal.aborted, true);
+        assert.equal(app.statuses.size, 0);
+      } finally {
+        release.resolve();
+        await Promise.allSettled(resolution.mock.calls.map((call) => call.result));
+      }
+      assert.equal(resolution.mock.callCount(), 1);
+      assert.deepEqual(app.requests, []);
+      assert.deepEqual(app.notifications, []);
+      assert.equal(app.dialogs.length, 0);
+    });
+  }
+
+  test("missing credentials prevent dispatch and a new request picks up fresh credentials", async () => {
+    app = await openBtw(directory, history, failures);
+    const auth = app.session.modelRuntime.getProvider(model.provider)!.auth.apiKey!;
+    const resolution = mock.method(auth, "resolve");
+    resolution.mock.mockImplementationOnce(async () => undefined);
+    const failed = app.nextOutcome();
+    await app.session.prompt("/btw Check the locked aquarium.");
+    assert.equal((await deadline(failed)).kind, "error");
+    assert.deepEqual(app.requests, []);
+    assert.equal(resolution.mock.callCount(), 1);
+
+    resolution.mock.mockImplementationOnce(async () => ({
+      auth: {
+        apiKey: "new-key",
+        baseUrl: "https://aquarium.invalid",
+        headers: { "x-pass": "reef" },
+      },
+      env: { TANK: "kelp" },
+    }));
+    const retry = app.expectRequest();
+    const outcome = app.nextOutcome();
+    await app.session.prompt("/btw Try the new aquarium pass.");
+    const request = await deadline(retry.started);
+    assert.equal(request.options?.apiKey, "new-key");
+    assert.equal(request.model.baseUrl, "https://aquarium.invalid");
+    assert.equal(request.options?.headers?.["x-pass"], "reef");
+    assert.equal(request.options?.headers?.["x-model"], "fixture-deployment");
+    assert.equal(request.options?.env?.TANK, "kelp");
+    retry.reply(assistantMessage("The tank is open."));
+    assert.equal((await deadline(outcome)).kind, "dialog");
+    assert.equal(resolution.mock.callCount(), 2);
+  });
+
   test("reports a failed partial answer without presenting it as success, then accepts a fresh request", async () => {
     app = await openBtw(directory, history, failures);
     const before = await readFile(history.getSessionFile()!);
@@ -536,7 +613,10 @@ async function openBtw(directory: string, history: SessionManager, failures: unk
       api: model.api,
       baseUrl: model.baseUrl,
       apiKey: "fixture-only",
-      models: [model],
+      headers: { "x-provider": "fixture-tenant" },
+      models: [
+        { ...model, headers: { "x-model": "fixture-deployment", "x-route": "configured-route" } },
+      ],
       streamSimple(currentModel, context, options) {
         const request = {
           model: currentModel,

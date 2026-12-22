@@ -3,6 +3,8 @@ import {
   InMemoryCredentialStore,
   type AssistantMessage,
   type Provider,
+  type ProviderHeaders,
+  type StreamOptions,
   type ThinkingLevel,
 } from "@earendil-works/pi-ai";
 import {
@@ -192,9 +194,6 @@ async function runBtwRequest(snapshot: BtwSnapshot, signal: AbortSignal): Promis
   await resourceLoader.reload();
 
   signal.throwIfAborted();
-  const provider = snapshot.modelRegistry.getProvider(snapshot.model.provider);
-  if (!provider) throw new Error(`Model provider is unavailable: ${snapshot.model.provider}`);
-
   const modelRuntime = await ModelRuntime.create({
     credentials: new InMemoryCredentialStore(),
     modelsPath: null,
@@ -203,7 +202,7 @@ async function runBtwRequest(snapshot: BtwSnapshot, signal: AbortSignal): Promis
   });
   try {
     signal.throwIfAborted();
-    modelRuntime.registerNativeProvider(withParentAuth(provider, snapshot.modelRegistry, signal));
+    modelRuntime.registerNativeProvider(parentProvider(snapshot, signal));
     const { session } = await createAgentSession({
       cwd: snapshot.cwd,
       model: snapshot.model,
@@ -263,30 +262,45 @@ async function promptChild(
   }
 }
 
-function withParentAuth(
-  provider: Provider,
-  modelRegistry: BtwSnapshot["modelRegistry"],
-  signal: AbortSignal,
-): Provider {
+function parentProvider({ model, modelRegistry }: BtwSnapshot, signal: AbortSignal): Provider {
+  const provider = modelRegistry.getProvider(model.provider);
+  if (!provider) throw new Error(`Model provider is unavailable: ${model.provider}`);
+
   return {
-    ...provider,
-    refreshModels: undefined, // The parent runtime owns model catalog refreshes.
-    // An abort during prompt preflight doesn't stop Pi from starting a new run.
-    streamSimple(model, context, options) {
-      signal.throwIfAborted();
-      return provider.streamSimple(model, context, options);
+    id: provider.id,
+    name: provider.name,
+    getModels: () => [model],
+    // The local bridge needs no credentials. Only the parent authenticates each request.
+    auth: { apiKey: { name: "Parent session", resolve: async () => ({ auth: {} }) } },
+    stream(model, context, options) {
+      return modelRegistry.stream(model, context, parentOptions(options));
     },
-    auth: {
-      ...provider.auth,
-      apiKey: {
-        name: `${provider.name} session authentication`,
-        async resolve() {
-          signal.throwIfAborted();
-          return modelRegistry.getProviderAuth(provider.id);
-        },
-      },
+    streamSimple(model, context, options) {
+      return modelRegistry.streamSimple(model, context, parentOptions(options));
     },
   };
+
+  function parentOptions<T extends StreamOptions>(options?: T) {
+    // An abort during prompt preflight doesn't stop Pi from starting a new run.
+    signal.throwIfAborted();
+    if (!options) return undefined;
+    return {
+      ...options,
+      signal: options.signal ? AbortSignal.any([signal, options.signal]) : signal,
+      apiKey: undefined,
+      env: undefined,
+      headers: undefined,
+      transformHeaders(headers: ProviderHeaders) {
+        signal.throwIfAborted();
+        // Child SDK defaults must not override configured provider or model headers.
+        const names = new Set(Object.keys(headers).map((name) => name.toLowerCase()));
+        for (const [name, value] of Object.entries(options?.headers ?? {})) {
+          if (!names.has(name.toLowerCase())) headers[name] = value;
+        }
+        return headers;
+      },
+    };
+  }
 }
 
 function seedSessionManager(sessionManager: SessionManager, messages: AgentMessage[]): void {
