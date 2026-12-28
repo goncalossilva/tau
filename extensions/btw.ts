@@ -236,9 +236,7 @@ async function runBtwRequest(snapshot: BtwSnapshot, signal: AbortSignal): Promis
     });
     return await promptChild(session, snapshot.request, signal);
   } finally {
-    if ("dispose" in modelRuntime && typeof modelRuntime.dispose === "function") {
-      await modelRuntime.dispose();
-    }
+    await modelRuntime.dispose?.();
   }
 }
 
