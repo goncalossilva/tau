@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog 2.0.0](https://keepachangelog.com/en/2.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-28
+
 ### Changed
 
 - **Breaking:** To keep using [Tau's Guardian adapter](extensions/sandbox/README.md#classifier-fallback), replace `openai-codex/guardian` with `tau/openai-codex/guardian` in `sandbox.json` and reload Pi. Reselect it with `/sandbox classifier` on branches with a saved choice. The old ID now selects a Pi classifier only.
