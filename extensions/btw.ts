@@ -209,7 +209,7 @@ async function runBtwRequest(snapshot: BtwSnapshot, signal: AbortSignal): Promis
     noSkills: true,
     noPromptTemplates: true,
     noThemes: true,
-    agentsFilesOverride: () => ({ agentsFiles: [] }),
+    noContextFiles: true,
     systemPromptOverride: () => snapshot.systemPrompt,
     appendSystemPromptOverride: () => [BTW_APPEND_SYSTEM_PROMPT],
   });
