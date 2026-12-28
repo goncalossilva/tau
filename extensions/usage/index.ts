@@ -49,7 +49,7 @@ import type {
 const ALL_TAB_ID = "all";
 const SESSION_ROOT = path.join(getAgentDir(), "sessions");
 const RANGE_DAYS = [7, 30, 90] as const;
-const FILE_PARSE_CONCURRENCY = 16;
+const FILE_CONCURRENCY = 16;
 
 const DOW_NAMES: DowKey[] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const TOD_BUCKETS: { key: TodKey; label: string; from: number; to: number }[] = [
@@ -324,11 +324,14 @@ function modelKeyFromParts(provider?: unknown, model?: unknown): ModelKey | unde
 
 async function walkSessionFiles(
   root: string,
+  startCutoff: Date,
   signal?: AbortSignal,
   onFound?: (found: number) => void,
-): Promise<string[]> {
-  const output: string[] = [];
-  const stack = [root];
+) {
+  const candidates: string[] = [];
+  const olderFiles = new Set<string>();
+  // The walk skips symlinks, so resolving the root gives us canonical paths for parent lookups.
+  const stack = [await fs.realpath(root).catch(() => root)];
 
   while (stack.length > 0) {
     throwIfAborted(signal);
@@ -340,32 +343,52 @@ async function walkSessionFiles(
       continue;
     }
 
+    const files: string[] = [];
     for (const entry of entries) {
-      throwIfAborted(signal);
       const filePath = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        stack.push(filePath);
-        continue;
-      }
-      if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
-
-      output.push(filePath);
-      if (onFound && output.length % 10 === 0) onFound(output.length);
+      if (entry.isDirectory()) stack.push(filePath);
+      else if (entry.isFile() && entry.name.endsWith(".jsonl")) files.push(filePath);
     }
+
+    await forEachSessionFile(files, signal, async (filePath) => {
+      // Resuming an old session updates its mtime, not its filename or start date.
+      if ((await fs.stat(filePath)).mtime < startCutoff) {
+        olderFiles.add(filePath);
+        return;
+      }
+      candidates.push(filePath);
+      if (candidates.length % 10 === 0) onFound?.(candidates.length);
+    });
   }
 
-  onFound?.(output.length);
-  return output;
+  onFound?.(candidates.length);
+  return { candidates, olderFiles };
+}
+
+async function forEachSessionFile(
+  files: string[],
+  signal: AbortSignal | undefined,
+  visit: (filePath: string) => Promise<void>,
+) {
+  const pending = files.values();
+  const workerCount = Math.min(FILE_CONCURRENCY, files.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      for (const filePath of pending) {
+        throwIfAborted(signal);
+        await visit(filePath);
+      }
+    }),
+  );
 }
 
 async function parseHistoricalFile(
   filePath: string,
-  startCutoff: Date,
+  since: Date | "ancestry",
   signal?: AbortSignal,
 ): Promise<ParsedHistoricalFile> {
   const parsed: ParsedHistoricalFile = {
-    filePath: await fs.realpath(filePath),
-    startedAt: parseSessionStartFromFilename(path.basename(filePath)),
+    filePath,
     cwd: null,
     models: new Map(),
     activities: [],
@@ -386,13 +409,16 @@ async function parseHistoricalFile(
       }
       if (!entry) continue;
 
+      const parent = entry.type === "session" ? entry.parentSession : undefined;
+      if (typeof parent === "string" && parent) {
+        const parentPath = path.resolve(path.dirname(filePath), parent);
+        parsed.parentPath = await fs.realpath(parentPath).catch(() => parentPath);
+      }
+      if (since === "ancestry") break;
+
       if (entry.type === "session") {
         parsed.startedAt = parseISODate(readString(entry.timestamp)) ?? parsed.startedAt;
         if (typeof entry.cwd === "string" && entry.cwd) parsed.cwd = entry.cwd;
-        if (typeof entry.parentSession === "string" && entry.parentSession) {
-          const parentPath = path.resolve(path.dirname(filePath), entry.parentSession);
-          parsed.parentPath = await fs.realpath(parentPath).catch(() => parentPath);
-        }
         continue;
       }
 
@@ -405,7 +431,7 @@ async function parseHistoricalFile(
       const activity = parseHistoricalActivity(entry);
       if (!activity) continue;
       if (activity.provider) parsed.models.set(activity.model, activity.provider);
-      if (activity.date < startCutoff) continue;
+      if (activity.date < since) continue;
 
       // Forks preserve identity/content but can rechain parents and compaction boundaries.
       if (readString(entry.id)) {
@@ -431,6 +457,9 @@ async function parseHistoricalFile(
     stream.destroy();
   }
 
+  if (since !== "ancestry") {
+    parsed.startedAt ??= parseSessionStartFromFilename(path.basename(filePath));
+  }
   return parsed;
 }
 
@@ -1324,9 +1353,12 @@ async function computeBreakdown(
     totalFiles: 0,
     currentFile: undefined,
   });
-  const candidates = await walkSessionFiles(SESSION_ROOT, signal, (found) => {
-    onProgress?.({ phase: "scan", foundFiles: found });
-  });
+  const { candidates, olderFiles } = await walkSessionFiles(
+    SESSION_ROOT,
+    start90,
+    signal,
+    (found) => onProgress?.({ phase: "scan", foundFiles: found }),
+  );
 
   onProgress?.({
     phase: "parse",
@@ -1339,32 +1371,23 @@ async function computeBreakdown(
   const filesByPath = new Map<string, ParsedHistoricalFile>();
 
   let parsedFiles = 0;
-  let nextFileIndex = 0;
-  const workerCount = Math.min(FILE_PARSE_CONCURRENCY, candidates.length);
+  await forEachSessionFile(candidates, signal, async (filePath) => {
+    let parsed = await parseHistoricalFile(filePath, start90, signal);
+    filesByPath.set(parsed.filePath, parsed);
+    // Follow only known session files, claiming each older header once across workers and forks.
+    while (parsed.parentPath && olderFiles.delete(parsed.parentPath)) {
+      parsed = await parseHistoricalFile(parsed.parentPath, "ancestry", signal);
+      filesByPath.set(parsed.filePath, parsed);
+    }
 
-  await Promise.all(
-    Array.from({ length: workerCount }, async () => {
-      while (true) {
-        throwIfAborted(signal);
-
-        const currentIndex = nextFileIndex;
-        nextFileIndex += 1;
-        const filePath = candidates[currentIndex];
-        if (!filePath) return;
-
-        const parsed = await parseHistoricalFile(filePath, start90, signal);
-        filesByPath.set(parsed.filePath, parsed);
-
-        parsedFiles += 1;
-        onProgress?.({
-          phase: "parse",
-          parsedFiles,
-          totalFiles: candidates.length,
-          currentFile: path.basename(filePath),
-        });
-      }
-    }),
-  );
+    parsedFiles += 1;
+    onProgress?.({
+      phase: "parse",
+      parsedFiles,
+      totalFiles: candidates.length,
+      currentFile: path.basename(filePath),
+    });
+  });
 
   onProgress?.({ phase: "finalize", currentFile: undefined });
 

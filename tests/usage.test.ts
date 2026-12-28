@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -167,6 +167,37 @@ describe("usage", { concurrency: false }, () => {
     assert.equal(app.session.pendingMessageCount, 0);
     assert.equal(requests.length, 0);
     assert.deepEqual(await Promise.all(files.map((file) => readFile(file))), before);
+  });
+
+  test("filters by modification time while preserving resumed activity and fork ancestry", async () => {
+    mock.timers.setTime(Date.parse("2026-01-01T12:00:00Z"));
+    const pond = SessionManager.create(path.join(directory, "pond"));
+    pond.appendMessage(billedReply(10));
+
+    const cutoff = new Date("2026-03-18T00:00:00Z"); // First day of the 90-day window.
+    mock.timers.setTime(cutoff.getTime());
+    pond.appendMessage(billedReply(40));
+    const source = pond.getSessionFile()!;
+    await utimes(source, cutoff, cutoff);
+    const bridge = SessionManager.forkFrom(source, path.join(directory, "stream"));
+    const idle = SessionManager.create(path.join(directory, "marsh"));
+    idle.appendMessage(billedReply(80));
+    // Put the filesystem clock just behind the session clock to distinguish the two cutoffs.
+    const earlier = new Date(cutoff.getTime() - 1000);
+    for (const session of [bridge, idle]) await utimes(session.getSessionFile()!, earlier, earlier);
+
+    mock.timers.setTime(now.getTime());
+    const fork = SessionManager.forkFrom(bridge.getSessionFile()!, path.join(directory, "burrow"));
+    fork.appendMessage(billedReply(30));
+    app = await openUsage(usage, directory, failures, [], async (view) => {
+      assert.match(view.text(), /Last 30 days: 1 sessions started · 30 tokens/);
+      view.press("3");
+      assert.match(view.text(), /Last 90 days: 1 sessions started · 70 tokens/);
+      view.press("j");
+      assert.match(view.text(), /pond\s+40\s+\$0\.400/);
+      assert.match(view.text(), /burrow\s+30\s+\$0\.300/);
+    });
+    await app.run();
   });
 
   test("counts attributed background usage once across forks without treating charges as messages", async () => {
