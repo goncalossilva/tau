@@ -21,6 +21,7 @@ import { InMemoryCredentialStore, type Api, type Model } from "@earendil-works/p
 import {
   BorderedLoader,
   createAgentSession,
+  ExtensionSelectorComponent,
   getAgentDir,
   initTheme,
   VERSION,
@@ -373,13 +374,20 @@ describe("openai-daybreak", { concurrency: false }, () => {
       (await complete(" B"))?.map(({ value }) => value),
       ["blue"],
     );
+    assert.deepEqual(
+      (await complete(" L"))?.map(({ value }) => value),
+      ["list"],
+    );
     assert.equal(await complete("red tide"), null);
     transport.expectCatalog(
       Response.json({
         models: [
           {
             slug: openaiModel.id,
-            available_access_programs: { cyber: ["standard", "future_program", "daybreak_blue"] },
+            available_access_programs: {
+              cyber: ["standard", "future_program", "daybreak_blue"],
+              daybreak_availability: "enrollment_required",
+            },
           },
         ],
       }),
@@ -421,6 +429,7 @@ describe("openai-daybreak", { concurrency: false }, () => {
             slug: openaiModel.id,
             available_access_programs: { cyber: [] },
           },
+          { slug: openaiModel.id },
         ],
       }),
     );
@@ -431,6 +440,199 @@ describe("openai-daybreak", { concurrency: false }, () => {
     assert.deepEqual(await readFile(configPath), saved);
     await app.session.prompt("/daybreak auto");
     assert.equal(app.status(), undefined);
+  });
+
+  test("list puts selectable programs first and warns on blocked rows without closing", async () => {
+    const saved = JSON.stringify({ models: { "openai-codex/gpt-6.2-sol": "standard" } });
+    await writeFile(configPath, saved);
+    const app = await openDaybreak({
+      model: codexModel,
+      extraModels: ["gpt-6-sol", "gpt-6-cyber", "cuttlefish"].map((id) => ({ ...codexModel, id })),
+      failures,
+    });
+    sessions.push(app);
+    const history = structuredClone(app.session.messages);
+    transport.expectCatalog(
+      Response.json({
+        models: [
+          { slug: "cuttlefish" },
+          {
+            slug: codexModel.id,
+            available_access_programs: {
+              cyber: ["standard"],
+              daybreak_availability: "enrollment_required",
+            },
+          },
+          {
+            slug: "gpt-6-sol",
+            available_access_programs: { cyber: ["standard", "daybreak_blue"] },
+          },
+          {
+            slug: "gpt-6-cyber",
+            available_access_programs: {
+              cyber: ["daybreak_red"],
+              daybreak_availability: "unavailable_for_model",
+            },
+          },
+          {
+            slug: "gpt-6-cyber",
+            available_access_programs: { daybreak_availability: "enrollment_required" },
+          },
+          { slug: "squid", available_access_programs: { cyber: ["daybreak_blue"] } },
+          {
+            slug: "gpt-5.4",
+            available_access_programs: { daybreak_availability: "unavailable_for_model" },
+          },
+          { slug: "octopus", available_access_programs: { cyber: [] } },
+          { slug: "ink\nforged-row" },
+        ],
+      }),
+    );
+    const { selector, command } = await app.openList();
+    const output = stripVTControlCharacters(selector.render(100).join("\n"));
+    assert.match(output, /Daybreak · openai-codex · 2 of 7 available · 1 unknown/);
+    assert.match(
+      output,
+      /gpt-6-sol +Blue\s+gpt-6-cyber +Red\s+gpt-6\.2-sol +Enrollment required · current/,
+    );
+    assert.match(output, /squid +Blue · Not available in Pi/);
+    assert.match(output, /gpt-5\.4 +Unavailable/);
+    assert.match(output, /octopus +Unavailable\s+cuttlefish +Unknown/);
+    assert.doesNotMatch(output, /Standard|Auto|forged-row/);
+    selector.handleInput("\x1b[B");
+    selector.handleInput("\x1b[B");
+    selector.handleInput("\r");
+    assert.equal(app.notices.at(-1)?.type, "warning");
+    assert.match(
+      app.notices.at(-1)?.message ?? "",
+      /gpt-6\.2-sol: Daybreak enrollment required for this model\./,
+    );
+    selector.handleInput("\x1b[B");
+    selector.handleInput("\r");
+    assert.match(app.notices.at(-1)?.message ?? "", /squid.*not available in Pi/i);
+    selector.handleInput("\x1b");
+    await deadline(command, "cancel model selection");
+    assert.equal(app.session.model?.id, codexModel.id);
+    assert.equal(app.status(), "daybreak (standard)");
+    assert.equal(await readFile(configPath, "utf8"), saved);
+    assert.deepEqual(app.session.messages, history);
+    await app.session.prompt("/daybreak blue");
+    assert.equal(
+      app.notices.at(-1)?.type,
+      "warning",
+      "the direct command reuses the list's catalog",
+    );
+    assert.equal(transport.catalogs.length, 1);
+  });
+
+  test("list switches models only after confirming an advertised program, even with a conflicting status", async () => {
+    const target = { ...codexModel, id: "gpt-6-cyber" };
+    const dialogs: { title: string; choices: string[]; active?: string }[] = [];
+    const app = await openDaybreak({
+      model: codexModel,
+      extraModels: [target],
+      failures,
+      select: async (title, choices) => {
+        dialogs.push({ title, choices, active: app.session.model?.id });
+        return dialogs.length === 1 ? undefined : "Red";
+      },
+    });
+    sessions.push(app);
+    transport.expectCatalog(
+      Response.json({
+        models: [
+          { slug: codexModel.id, available_access_programs: { cyber: ["standard"] } },
+          {
+            slug: target.id,
+            available_access_programs: {
+              cyber: ["daybreak_red"],
+              daybreak_availability: "unavailable_for_model",
+            },
+          },
+        ],
+      }),
+    );
+    const before = app.session.sessionManager.getEntries().length;
+    const { selector, command } = await app.openList();
+    selector.handleInput("\x1b[B");
+    selector.handleInput("\r");
+    assert.equal(app.notices.at(-1)?.type, "warning");
+    selector.handleInput("\x1b[A");
+    selector.handleInput("\r");
+    await deadline(command, "cancel program selection");
+    assert.equal(dialogs[0].active, codexModel.id);
+    assert.match(dialogs[0].title, /openai-codex\/gpt-6-cyber/);
+    assert.deepEqual(dialogs[0].choices, ["Red", "Auto"]);
+    assert.equal(app.session.model?.id, codexModel.id);
+    assert.equal(app.session.sessionManager.getEntries().length, before, "no switch and rollback");
+    await assert.rejects(readFile(configPath), { code: "ENOENT" });
+
+    const confirmed = await app.openList();
+    confirmed.selector.handleInput("\r");
+    await deadline(confirmed.command, "confirm program and switch model");
+    assert.equal(dialogs[1].active, codexModel.id);
+    assert.equal(app.session.model?.id, target.id);
+    assert.equal(app.status(), "daybreak (red)");
+    assert.deepEqual(await readConfig(configPath), {
+      models: { "openai-codex/gpt-6-cyber": "red" },
+    });
+    assertPayload(await transport.prompt(app, target), "daybreak_red");
+
+    const history = app.session.sessionManager.getEntries().length;
+    const again = await app.openList();
+    again.selector.handleInput("\r");
+    await deadline(again.command, "confirm the current model");
+    assert.match(dialogs[2].title, /current: red/);
+    assert.equal(
+      app.session.sessionManager.getEntries().length,
+      history,
+      "no redundant model change",
+    );
+    assert.equal(app.status(), "daybreak (red)");
+    assert.equal(transport.catalogs.length, 1);
+    assert.equal(app.loadersShown(), 1);
+    await app.session.prompt("/daybreak standard");
+    assert.equal(app.notices.at(-1)?.type, "warning");
+    await app.session.prompt("/daybreak auto");
+    await app.session.prompt("/daybreak red");
+    assert.equal(app.status(), "daybreak (red)", "explicit Red takes precedence over the status");
+  });
+
+  test("list checks the selected model's own OpenAI project before switching", async () => {
+    const model = { ...openaiModel, headers: { "OpenAI-Project": "reef" } };
+    const target = { ...openaiModel, id: "gpt-6-sol", headers: { "OpenAI-Project": "lagoon" } };
+    const app = await openDaybreak({ model, extraModels: [target], failures });
+    sessions.push(app);
+    for (const cyber of [["daybreak_blue"], ["standard"]]) {
+      transport.expectCatalog(
+        Response.json({
+          models: [{ slug: target.id, available_access_programs: { cyber } }],
+        }),
+      );
+    }
+    const { selector, command } = await app.openList();
+    selector.handleInput("\r");
+    await deadline(command, "check the selected project");
+    assert.deepEqual(
+      transport.catalogs.map((request) => request.headers.get("openai-project")),
+      ["reef", "lagoon"],
+    );
+    assert.equal(app.notices.at(-1)?.type, "warning");
+    assert.equal(app.session.model?.id, model.id);
+    await assert.rejects(readFile(configPath), { code: "ENOENT" });
+  });
+
+  test("list distinguishes a failed lookup from an empty catalog and retries on demand", async () => {
+    const app = await openDaybreak({ model: openaiModel, failures });
+    sessions.push(app);
+    transport.expectCatalog(new Response(null, { status: 503 }));
+    await app.session.prompt("/daybreak list");
+    assert.equal(app.notices.at(-1)?.type, "warning");
+    assert.match(app.notices.at(-1)?.message ?? "", /could not load/i);
+    transport.expectCatalog();
+    await app.session.prompt("/daybreak list");
+    assert.match(app.notices.at(-1)?.message ?? "", /no models/i);
+    await assert.rejects(readFile(configPath), { code: "ENOENT" });
   });
 
   test("Codex reuses the whole catalog across model switches, but not across accounts", async () => {
@@ -476,7 +678,16 @@ describe("openai-daybreak", { concurrency: false }, () => {
     );
     assert.equal(app.notices.at(-1)?.type, "warning");
     assert.equal(app.status(), "daybreak (blue)", "discovery never changes an existing preference");
+    const { selector, command } = await app.openList();
+    const output = stripVTControlCharacters(selector.render(100).join("\n"));
+    assert.match(output, /0 of 1 available/);
+    assert.match(output, /gpt-6-sol +Unavailable · current/);
+    selector.handleInput("\r");
+    assert.match(app.notices.at(-1)?.message ?? "", /Daybreak unavailable for this model\./);
+    assert.doesNotMatch(output, /gpt-6\.2-sol|Blue/, "no rows from the other account");
+    assert.equal(app.loadersShown(), 0, "a cached list opens without flashing a loader");
     await app.session.prompt("/daybreak auto");
+    await deadline(command, "reset dismisses the model selector");
     assert.equal(app.status(), undefined);
   });
 
@@ -501,7 +712,12 @@ describe("openai-daybreak", { concurrency: false }, () => {
     transport.expectCatalog(
       Response.json({ models: [{ slug: openaiModel.id, visibility: "list" }] }),
     );
-    await app.session.prompt("/daybreak");
+    const { selector, command } = await app.openList();
+    const output = stripVTControlCharacters(selector.render(100).join("\n"));
+    assert.match(output, /Daybreak · openai · Availability unknown/);
+    assert.match(output, /gpt-6\.2-sol +Unknown/);
+    selector.handleInput("\r");
+    await deadline(command, "open unverified programs");
     const [request] = transport.catalogs;
     assert.equal(request.url, "https://api.openai.com/v1/models");
     assert.equal(request.headers.get("authorization"), "Bearer fixture-plan-token");
@@ -578,8 +794,14 @@ describe("openai-daybreak", { concurrency: false }, () => {
     }
   });
 
-  for (const action of ["Escape", "model change", "reload", "reset"] as const) {
-    test(`cancels a pending catalog lookup on ${action} without applying stale choices`, async () => {
+  for (const [commandText, action] of [
+    ["/daybreak", "Escape"],
+    ["/daybreak list", "Escape"],
+    ["/daybreak", "model change"],
+    ["/daybreak", "reload"],
+    ["/daybreak blue", "reset"],
+  ] as const) {
+    test(`${commandText} cancels a pending catalog lookup on ${action} without applying stale choices`, async () => {
       const app = await openDaybreak({ model: openaiModel, extraModels: [codexModel], failures });
       sessions.push(app);
       let started!: () => void;
@@ -593,7 +815,7 @@ describe("openai-daybreak", { concurrency: false }, () => {
             started();
           }),
       );
-      const command = app.session.prompt(action === "reset" ? "/daybreak blue" : "/daybreak");
+      const command = app.session.prompt(commandText);
       await deadline(ready, "catalog request");
       if (action === "Escape") {
         const loader = app.loader();
@@ -614,11 +836,36 @@ describe("openai-daybreak", { concurrency: false }, () => {
         assert.deepEqual(await readConfig(configPath), {
           models: { "openai/gpt-6.2-sol": "auto" },
         });
-      else await assert.rejects(readFile(configPath), { code: "ENOENT" });
+      else {
+        assert.deepEqual(app.notices, []);
+        await assert.rejects(readFile(configPath), { code: "ENOENT" });
+      }
     });
   }
 
   for (const action of ["model change", "reload"] as const) {
+    test(`dismisses the model selector on ${action} without switching or saving`, async () => {
+      const target = { ...openaiModel, id: "gpt-6-sol" };
+      const app = await openDaybreak({
+        model: openaiModel,
+        extraModels: [target, codexModel],
+        failures,
+      });
+      sessions.push(app);
+      transport.expectCatalog(
+        Response.json({
+          models: [{ slug: target.id, available_access_programs: { cyber: ["daybreak_blue"] } }],
+        }),
+      );
+      const { command } = await app.openList();
+      if (action === "reload") await deadline(app.session.reload(), action);
+      else await app.session.setModel(codexModel);
+      await deadline(command, "dismiss model selector");
+      assert.equal(app.session.model?.provider, action === "reload" ? "openai" : "openai-codex");
+      assert.equal(app.session.model?.id, openaiModel.id);
+      await assert.rejects(readFile(configPath), { code: "ENOENT" });
+    });
+
     test(`dismisses the picker on ${action} without saving a stale selection`, async () => {
       let opened!: () => void;
       const ready = new Promise<void>((resolve) => (opened = resolve));
@@ -656,13 +903,17 @@ describe("openai-daybreak", { concurrency: false }, () => {
     const errors: string[] = [];
     mock.method(console, "error", (line: string) => errors.push(line));
     await app.session.prompt("/daybreak");
-    assert.match(errors.join("\n"), /Usage: \/daybreak/);
+    assert.match(errors.join("\n"), /Usage: \/daybreak .*list/);
+    const output: string[] = [];
+    mock.method(console, "log", (line: string) => output.push(line));
     await assert.rejects(readFile(configPath), { code: "ENOENT" });
     transport.expectCatalog(
       Response.json({
         models: [{ slug: openaiModel.id, available_access_programs: { cyber: ["standard"] } }],
       }),
     );
+    await app.session.prompt("/daybreak list");
+    assert.match(output.join("\n"), /gpt-6\.2-sol +Unavailable · current/);
     await app.session.prompt("/daybreak red");
     assert.match(errors.at(-1) ?? "", /red.*not available/i);
     await assert.rejects(readFile(configPath), { code: "ENOENT" });
@@ -856,7 +1107,7 @@ describe("openai-daybreak", { concurrency: false }, () => {
   }
 });
 
-/** Real Pi command dispatch, model selection, reload and loader; adapt terminal mounting and picker output. */
+/** Mount Pi's real loader and model selector on a stopped TUI; adapt the program dialog and notices. */
 async function openDaybreak(options: {
   model: Model<Api>;
   failures: unknown[];
@@ -906,6 +1157,8 @@ async function openDaybreak(options: {
     const notices: { message: string; type: string | undefined }[] = [];
     const theme = session.extensionRunner.getUIContext().theme;
     let loader: BorderedLoader | undefined;
+    let loadersShown = 0;
+    let showList: ((selector: ExtensionSelectorComponent) => void) | undefined;
     // Prime auth snapshots offline, as normal application startup does.
     await resources.modelRuntime.refresh({ allowNetwork: false });
     await session.bindExtensions({
@@ -934,9 +1187,15 @@ async function openDaybreak(options: {
                     done,
                   );
                   try {
-                    assert.ok(component instanceof BorderedLoader);
-                    loader = component;
-                    return await deadline(result as Promise<T>, "Daybreak loader");
+                    if (component instanceof BorderedLoader) {
+                      loader = component;
+                      loadersShown++;
+                    } else {
+                      assert.ok(component instanceof ExtensionSelectorComponent);
+                      assert.ok(showList, "unexpected model selector");
+                      showList(component);
+                    }
+                    return await deadline(result as Promise<T>, "Daybreak dialog");
                   } finally {
                     loader = undefined;
                     component.dispose?.();
@@ -954,6 +1213,16 @@ async function openDaybreak(options: {
       credentials,
       notices,
       loader: () => loader,
+      loadersShown: () => loadersShown,
+      async openList() {
+        const opened = new Promise<ExtensionSelectorComponent>((resolve) => (showList = resolve));
+        const command = session.prompt("/daybreak list");
+        try {
+          return { selector: await deadline(opened, "Daybreak model selector"), command };
+        } finally {
+          showList = undefined;
+        }
+      },
       status() {
         const text = statuses.get("openai-daybreak");
         return text === undefined ? undefined : stripVTControlCharacters(text);

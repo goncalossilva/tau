@@ -92,7 +92,9 @@ Tau reads the file on each `/compact` or automatic compaction. A missing file or
 
 Run `/daybreak` to choose a program, or use `/daybreak blue`, `/daybreak red`, or `/daybreak standard`. Tau saves the preference for the current provider and model in `openai-daybreak.json` in your Pi agent directory. It applies only to direct OpenAI and Codex Responses requests.
 
-The picker shows the programs OpenAI lists for your account and model. Direct commands warn without changing your preference if the program is unavailable. If OpenAI doesn’t report availability or the lookup fails, Tau marks it as unknown and lets you choose. OpenAI still checks each request.
+Run `/daybreak list` to see how many models offer Daybreak for the current account or project. Models offering Blue or Red appear first. Use ↑/↓ to navigate and Enter to open a model’s program picker. Enter on a dimmed model explains why you can’t select it. Tau switches the session model only when you confirm a program. Esc in either picker leaves your model and preferences unchanged.
+
+The picker and direct commands use the programs OpenAI explicitly lists for your account and model, even if the general availability status disagrees. Unavailable programs trigger a warning without changing your preference. If OpenAI doesn’t report availability or the lookup fails, Tau marks it as unknown and lets you choose. OpenAI still checks each request.
 
 Tau fetches the catalog on demand and caches it for the session, separately for each account or project. Codex and OpenAI project keys use [OpenAI’s Codex catalog](https://help.openai.com/en/articles/20001607-using-daybreak-in-codex-cli) at `chatgpt.com`. Sign in with ChatGPT through `openai` uses `api.openai.com`.
 

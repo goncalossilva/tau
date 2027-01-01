@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog 2.0.0](https://keepachangelog.com/en/2.
 
 ### Added
 
-- Use [`/daybreak`](https://github.com/goncalossilva/tau#daybreak) to choose a program per model for direct OpenAI and Codex requests. Tau checks which programs OpenAI offers your account.
+- Use [`/daybreak`](https://github.com/goncalossilva/tau#daybreak) to choose a program per model for direct OpenAI and Codex requests. `/daybreak list` lets you check availability for your account and switch models.
 
 ## [0.6.0] - 2026-12-28
 

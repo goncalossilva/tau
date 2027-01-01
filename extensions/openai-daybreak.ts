@@ -5,6 +5,7 @@ import { aborted } from "node:util";
 import { lock } from "proper-lockfile";
 import {
   BorderedLoader,
+  ExtensionSelectorComponent,
   getAgentDir,
   VERSION,
   type ExtensionAPI,
@@ -13,15 +14,23 @@ import {
 
 const STATUS_KEY = "openai-daybreak";
 const CODEX_CATALOG = "https://chatgpt.com/backend-api/codex/models";
-const MODES = ["blue", "red", "standard", "auto"] as const;
-const CYBER_PROGRAMS: Record<Exclude<DaybreakMode, "auto">, string> = {
+const PROGRAMS = ["blue", "red", "standard"] as const;
+const MODES = [...PROGRAMS, "auto"] as const;
+const ARGUMENTS = [...MODES, "list"] as const;
+const CYBER_PROGRAMS: Record<DaybreakProgram, string> = {
   blue: "daybreak_blue",
   red: "daybreak_red",
   standard: "standard",
 };
 
+type DaybreakProgram = (typeof PROGRAMS)[number];
 type DaybreakMode = (typeof MODES)[number];
-type Catalog = Map<string, DaybreakMode[]>;
+type CatalogEntry = {
+  programs?: DaybreakProgram[];
+  restriction?: "Enrollment required" | "Unavailable";
+};
+type Catalog = Map<string, CatalogEntry>;
+type Selection = { controller: AbortController; switchingTo?: string };
 type JsonObject = Record<string, unknown>;
 type ModelInfo = NonNullable<ExtensionContext["model"]>;
 type DaybreakConfig = {
@@ -49,10 +58,10 @@ function getDaybreakArgumentCompletions(
   prefix: string,
 ): Array<{ value: string; label: string }> | null {
   const trimmed = prefix.trim().toLowerCase();
-  const matches = MODES.filter((mode) => mode.startsWith(trimmed));
+  const matches = ARGUMENTS.filter((arg) => arg.startsWith(trimmed));
   if (!matches.length) return null;
 
-  return matches.map((mode) => ({ value: mode, label: mode }));
+  return matches.map((arg) => ({ value: arg, label: arg }));
 }
 
 function parseConfig(value: unknown): DaybreakConfig {
@@ -177,6 +186,7 @@ async function catalogRequest(ctx: ExtensionContext, model: ModelInfo, signal: A
   const auth = await Promise.race([registry.getApiKeyAndHeaders(model), aborted(signal, registry)]);
   if (!auth?.ok || !auth.apiKey || (auth.baseUrl && auth.baseUrl !== model.baseUrl)) return;
 
+  let url = CODEX_CATALOG;
   const headers = new Headers({
     authorization: `Bearer ${auth.apiKey}`,
     accept: "application/json",
@@ -203,13 +213,20 @@ async function catalogRequest(ctx: ExtensionContext, model: ModelInfo, signal: A
     }
     // Keep Sign in with ChatGPT and unrecognized credentials on their original API host.
     if (registry.isUsingOAuth(model) || !/^sk-(proj|svcacct)-/.test(auth.apiKey)) {
-      return { url: `${model.baseUrl}/models`, headers };
+      url = `${model.baseUrl}/models`;
     }
   }
 
   // OpenAI also documents this catalog for project API keys in its Daybreak CLI guide.
-  headers.set("originator", "pi");
-  return { url: `${CODEX_CATALOG}?client_version=${VERSION.split("-")[0]}`, headers };
+  if (url === CODEX_CATALOG) {
+    headers.set("originator", "pi");
+    url += `?client_version=${VERSION.split("-")[0]}`;
+  }
+  // Scope the session cache to the credential and routing headers without retaining them.
+  const key = createHash("sha256")
+    .update(JSON.stringify([model.provider, url, ...headers]))
+    .digest("hex");
+  return { url, headers, key };
 }
 
 function parseCatalog(value: unknown): Catalog | undefined {
@@ -221,26 +238,124 @@ function parseCatalog(value: unknown): Catalog | undefined {
   for (const model of models) {
     if (!isObject(model)) continue;
     const id = model.slug ?? model.id;
-    if (typeof id !== "string") continue;
-    const programs = model.available_access_programs;
-    if (!isObject(programs)) continue;
-    const { cyber, daybreak_availability } = programs;
-    const unavailable =
-      daybreak_availability === "enrollment_required" ||
-      daybreak_availability === "unavailable_for_model";
-    // An explicit empty list rules out every override. A missing list does not.
-    const listed = Array.isArray(cyber) && cyber.every((item) => typeof item === "string");
-    if (!listed && !unavailable) continue;
-    catalog.set(
-      id,
-      MODES.filter((mode) => {
-        if (mode === "auto") return true;
-        if (unavailable && mode !== "standard") return false;
-        return !listed || cyber.includes(CYBER_PROGRAMS[mode]);
-      }),
-    );
+    // Model IDs appear verbatim in terminal output. Reject controls and malformed IDs.
+    if (typeof id !== "string" || !/^[!-~]{1,256}$/.test(id)) continue;
+    const entry = parseAccessPrograms(model.available_access_programs);
+    // Duplicate rows without explicit choices must not erase a list, including an empty one.
+    const previous = catalog.get(id);
+    if (!entry.programs && (previous?.programs || previous?.restriction)) continue;
+    catalog.set(id, entry);
   }
   return catalog;
+}
+
+function parseAccessPrograms(access: unknown): CatalogEntry {
+  if (!isObject(access)) return {};
+  const { cyber, daybreak_availability } = access;
+  const programs =
+    Array.isArray(cyber) && cyber.every((item) => typeof item === "string")
+      ? PROGRAMS.filter((mode) => cyber.includes(CYBER_PROGRAMS[mode]))
+      : undefined;
+
+  // The status can explain a missing offer, but must never veto an explicit Blue or Red.
+  if (programs?.some((mode) => mode !== "standard")) return { programs };
+  if (daybreak_availability === "enrollment_required")
+    return { programs, restriction: "Enrollment required" };
+  // An empty list rules out all overrides. Missing metadata leaves availability unknown.
+  if (programs || daybreak_availability === "unavailable_for_model")
+    return { programs, restriction: "Unavailable" };
+  return {};
+}
+
+function availableModes(entry?: CatalogEntry): DaybreakMode[] | undefined {
+  if (entry?.programs) return [...entry.programs, "auto"];
+  if (entry?.restriction) return ["standard", "auto"];
+  return undefined;
+}
+
+function modeLabel(mode: DaybreakMode): string {
+  return mode[0].toUpperCase() + mode.slice(1);
+}
+
+async function selectCatalogModel(
+  ctx: ExtensionContext,
+  current: ModelInfo,
+  catalog: Catalog | undefined,
+  signal: AbortSignal,
+): Promise<ModelInfo | undefined> {
+  if (!catalog) {
+    notify(ctx, `Could not load the Daybreak catalog for ${current.provider}.`, "warning");
+    return;
+  }
+  if (!catalog.size) {
+    notify(ctx, `The Daybreak catalog for ${current.provider} returned no models.`, "warning");
+    return;
+  }
+
+  const ids = [...catalog.keys()];
+  if (!catalog.has(current.id)) ids.unshift(current.id);
+  const width = Math.min(
+    40,
+    ids.reduce((max, id) => Math.max(max, id.length), 0),
+  );
+  const models = ids.map((id) => {
+    const active = id === current.id;
+    const model = active ? current : ctx.modelRegistry.find(current.provider, id);
+    const { programs, restriction } = catalog.get(id) ?? {};
+    const offered = programs
+      ?.filter((mode) => mode !== "standard")
+      .map(modeLabel)
+      .join(", ");
+    const missing = !restriction && !isSupportedModel(model) ? "Not available in Pi" : undefined;
+    const blocked = restriction ?? missing;
+    const detail = [offered || restriction || "Unknown", missing, active && "current"]
+      .filter(Boolean)
+      .join(" · ");
+    const line = `${id.padEnd(width)}  ${detail}`;
+    return { id, model, blocked, line, offered };
+  });
+  const available = models.filter((row) => !row.blocked && row.offered);
+  const blocked = models.filter((row) => row.blocked);
+  const unknown = models.filter((row) => !row.blocked && !row.offered);
+  const rows = [...available, ...blocked, ...unknown];
+  const summary =
+    unknown.length === rows.length
+      ? "Availability unknown"
+      : `${available.length} of ${rows.length} available${unknown.length ? ` · ${unknown.length} unknown` : ""}`;
+  const title = `Daybreak · ${current.provider} · ${summary}`;
+  if (ctx.mode !== "tui") {
+    const message = [title, "", ...rows.map(({ line }) => line)].join("\n");
+    if (ctx.hasUI) ctx.ui.notify(message, "info");
+    else if (ctx.mode === "print") console.log(message);
+    else console.error(message);
+    return;
+  }
+
+  // Keep Pi's selector open on blocked rows, including its cursor and scroll position.
+  return ctx.ui.custom<ModelInfo | undefined>(
+    (tui, theme, _kb, done) => {
+      const choices = rows.map(({ line, blocked }) => (blocked ? theme.fg("dim", line) : line));
+      const finish = (model?: ModelInfo) => {
+        signal.removeEventListener("abort", cancel);
+        done(model);
+      };
+      const cancel = () => finish();
+      const choose = (choice: string) => {
+        const row = rows[choices.indexOf(choice)];
+        if (row.blocked) warnBlockedModel(ctx, row.id, row.blocked);
+        else finish(row.model);
+      };
+      signal.addEventListener("abort", cancel, { once: true });
+      return new ExtensionSelectorComponent(title, choices, choose, cancel, { tui });
+    },
+    { blocked: { kind: "question", message: title } },
+  );
+}
+
+function warnBlockedModel(ctx: ExtensionContext, id: string, reason: string): void {
+  const message =
+    reason === "Not available in Pi" ? reason : `Daybreak ${reason.toLowerCase()} for this model`;
+  notify(ctx, `${id}: ${message}.`, "warning");
 }
 
 function getExactModelKey(model: Pick<ModelInfo, "provider" | "id">): string {
@@ -272,79 +387,109 @@ export default function openaiDaybreakExtension(pi: ExtensionAPI): void {
   let config = emptyConfig();
   const pending = new Set<Promise<void>>();
   const catalogs = new Map<string, Catalog>();
-  let selection: AbortController | undefined;
+  let selection: Selection | undefined;
 
-  async function availableModes(
+  async function loadCatalog(
     ctx: ExtensionContext,
     model: ModelInfo,
-    cancellation: AbortSignal,
+    controller: AbortController,
+    showLoader: boolean,
   ) {
-    const signal = AbortSignal.any([cancellation, AbortSignal.timeout(5_000)]);
-    try {
-      const request = await catalogRequest(ctx, model, signal);
-      if (!request || signal.aborted) return;
-      const { url, headers } = request;
-      // Scope the session cache to the actual credential and routing headers without retaining them.
-      const key = createHash("sha256")
-        .update(JSON.stringify([model.provider, url, ...headers]))
-        .digest("hex");
-      let catalog = catalogs.get(key);
-      if (!catalog) {
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5_000)]);
+    const request = catalogRequest(ctx, model, signal).catch(() => undefined);
+    // Cover credential resolution on the first lookup, but don't flash a loader on cache hits.
+    if (catalogs.size) {
+      const auth = await request;
+      if (!auth || signal.aborted) return;
+      const cached = catalogs.get(auth.key);
+      if (cached) return cached;
+    }
+
+    const lookup = request
+      .then(async (auth) => {
+        if (!auth || signal.aborted) return;
+        const { url, headers, key } = auth;
         const response = await fetch(url, { headers, redirect: "error", signal });
         if (!response.ok) {
           await response.body?.cancel();
           return;
         }
-        catalog = parseCatalog(await response.json());
+        const catalog = parseCatalog(await response.json());
         if (!catalog || signal.aborted) return;
         catalogs.set(key, catalog);
-      }
-      return catalog.get(model.id);
-    } catch {
-      // Discovery is advisory. Never infer a denial from an auth, transport, or decoding failure.
-      return;
-    }
+        return catalog;
+      })
+      .catch(() => undefined);
+
+    if (!showLoader || ctx.mode !== "tui") return lookup;
+    return ctx.ui.custom<Catalog | undefined>((tui, theme, _kb, done) => {
+      const loader = new BorderedLoader(tui, theme, "Checking Daybreak availability…");
+      loader.onAbort = () => controller.abort();
+      void lookup.then(done);
+      return loader;
+    });
   }
 
-  async function applySetting(args: string, ctx: ExtensionContext): Promise<void> {
-    const model = ctx.model;
+  async function chooseModel(
+    ctx: ExtensionContext,
+    current: ModelInfo,
+    controller: AbortController,
+  ) {
+    const catalog = await loadCatalog(ctx, current, controller, true);
+    if (controller.signal.aborted) return;
+    const model = await selectCatalogModel(ctx, current, catalog, controller.signal);
+    if (!model || controller.signal.aborted) return;
+
+    // A different model can have its own project headers. Reuse only a matching catalog.
+    const selected = await loadCatalog(ctx, model, controller, true);
+    if (controller.signal.aborted) return;
+    const entry = selected?.get(model.id);
+    if (entry?.restriction) {
+      warnBlockedModel(ctx, model.id, entry.restriction);
+      return;
+    }
+    return { model, entry };
+  }
+
+  async function runCommand(args: string, ctx: ExtensionContext): Promise<void> {
+    let model = ctx.model;
     if (!model) {
       notify(ctx, "No active model.", "warning");
       return;
     }
-    selection?.abort();
+    selection?.controller.abort();
+    const list = args.trim().toLowerCase() === "list";
     let setting = parseDaybreakSetting(args);
     if (setting !== "auto" && !isSupportedModel(model)) {
       notify(ctx, "Current model does not support Daybreak requests.", "warning");
       return;
     }
-    if (!setting && (args.trim() || ctx.mode !== "tui")) {
-      notify(ctx, `Usage: /daybreak <${MODES.join("|")}>`, "error");
+    if (!setting && !list && (args.trim() || ctx.mode !== "tui")) {
+      notify(ctx, `Usage: /daybreak <${ARGUMENTS.join("|")}>`, "error");
       return;
     }
 
     let modes: DaybreakMode[] | undefined;
     if (setting !== "auto") {
       const controller = new AbortController();
-      selection = controller;
+      const operation: Selection = { controller };
+      selection = operation;
       try {
-        const lookup = availableModes(ctx, model, controller.signal);
-        if (setting) {
-          modes = await lookup;
+        if (list) {
+          const target = await chooseModel(ctx, model, controller);
+          if (!target || controller.signal.aborted) return;
+          model = target.model;
+          modes = availableModes(target.entry);
         } else {
-          modes = await ctx.ui.custom<DaybreakMode[] | undefined>((tui, theme, _kb, done) => {
-            const loader = new BorderedLoader(tui, theme, "Checking Daybreak availability…");
-            loader.onAbort = () => controller.abort();
-            void lookup.then(done);
-            return loader;
-          });
+          const catalog = await loadCatalog(ctx, model, controller, !setting);
+          if (controller.signal.aborted) return;
+          modes = availableModes(catalog?.get(model.id));
         }
-        if (controller.signal.aborted) return;
         if (!setting) {
           const current = resolveDaybreak(config, model);
           const selected = await ctx.ui.select(
             `Daybreak for ${getExactModelKey(model)} (current: ${current}${modes ? "" : "; availability unknown"})`,
-            (modes ?? MODES).map((mode) => mode[0].toUpperCase() + mode.slice(1)),
+            (modes ?? MODES).map(modeLabel),
             { signal: controller.signal },
           );
           if (selected === undefined || controller.signal.aborted) return;
@@ -359,8 +504,18 @@ export default function openaiDaybreakExtension(pi: ExtensionAPI): void {
           );
           return;
         }
+        if (list && model.id !== ctx.model?.id) {
+          // Both choices are confirmed. Pi emits model_select before setModel resolves.
+          operation.switchingTo = getExactModelKey(model);
+          const switched = await pi.setModel(model).catch(() => false);
+          if (controller.signal.aborted) return;
+          if (!switched) {
+            notify(ctx, `Could not switch to ${operation.switchingTo}.`, "warning");
+            return;
+          }
+        }
       } finally {
-        if (selection === controller) selection = undefined;
+        if (selection === operation) selection = undefined;
       }
     }
 
@@ -392,10 +547,10 @@ export default function openaiDaybreakExtension(pi: ExtensionAPI): void {
   }
 
   pi.registerCommand("daybreak", {
-    description: "Set the OpenAI Daybreak access program for the current model",
+    description: "Choose an OpenAI Daybreak program or browse models with /daybreak list",
     getArgumentCompletions: getDaybreakArgumentCompletions,
     handler: async (args, ctx) => {
-      const operation = applySetting(args, ctx);
+      const operation = runCommand(args, ctx);
       pending.add(operation);
       try {
         await operation;
@@ -406,7 +561,7 @@ export default function openaiDaybreakExtension(pi: ExtensionAPI): void {
   });
 
   pi.on("session_shutdown", async () => {
-    selection?.abort();
+    selection?.controller.abort();
     await Promise.allSettled(pending);
     catalogs.clear();
   });
@@ -417,8 +572,10 @@ export default function openaiDaybreakExtension(pi: ExtensionAPI): void {
     updateStatus(ctx, config);
   });
 
-  pi.on("model_select", (_event, ctx) => {
-    selection?.abort();
+  pi.on("model_select", (event, ctx) => {
+    if (event.source !== "set" || selection?.switchingTo !== getExactModelKey(event.model)) {
+      selection?.controller.abort();
+    }
     updateStatus(ctx, config);
   });
 
