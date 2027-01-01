@@ -121,7 +121,7 @@ async function offerSession(ctx: ExtensionContext, signal: AbortSignal) {
     // A ticket is a credential, not a durable transcript entry.
     const show = (suffix = "") =>
       ui.notify(
-        `Paste only in a Pi with /beam enabled, within 2 minutes${suffix}:\n${command}\nEsc to cancel.`,
+        `Paste in another Tau instance within 2 minutes${suffix}:\n\n${command}\n\nEsc to cancel.`,
         "info",
       );
     show();
