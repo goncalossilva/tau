@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog 2.0.0](https://keepachangelog.com/en/2.
 
 ## [Unreleased]
 
+## [0.7.0] - 2027-01-01
+
 ### Added
 
 - Use [`/beam`](https://github.com/goncalossilva/tau#beam) to send a complete session directly to another Pi instance and continue in its working directory.
