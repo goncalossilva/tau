@@ -179,13 +179,10 @@ describe("sandbox platform defaults", { concurrency: false }, () => {
         };
         await writeFile(configPath, JSON.stringify(settings));
         const runtime = config.toRuntimeConfig(config.loadConfig(cwd).config, cwd);
-        const watchDirectory = path.join(cwd, "octopus nursery");
-        const changedFile = path.join(watchDirectory, "nest", "egg.txt");
         const keyFile = path.join(os.homedir(), ".ssh", "nursery-key");
         const protectedFile = path.join(cwd, ".env");
         const protectedGlobFile = path.join(cwd, ".env.tide");
         const launcherFile = path.join(launcherCwd, "dock log.txt");
-        await mkdir(path.dirname(changedFile), { recursive: true });
         await mkdir(path.dirname(keyFile), { recursive: true });
         await writeFile(keyFile, "synthetic secret\n");
         await writeFile(protectedFile, "INK=indigo\n");
@@ -206,15 +203,7 @@ describe("sandbox platform defaults", { concurrency: false }, () => {
             { name: "explicit empty list", policy: denied, restricted: true },
             { name: "subsequent session policy", policy: undefined, restricted },
           ]) {
-            const result = await runWatcher(
-              launch.name,
-              cwd,
-              watchDirectory,
-              changedFile,
-              keyFile,
-              launcherFile,
-              launch.policy,
-            );
+            const result = await runWatcher(launch.name, cwd, keyFile, launcherFile, launch.policy);
             assert.equal(
               result.code,
               launch.restricted ? 1 : 0,
@@ -222,6 +211,7 @@ describe("sandbox platform defaults", { concurrency: false }, () => {
             );
             assert.ok(result.stdout.includes("BOUND\n"), result.stdout);
             assert.ok(result.stdout.includes("PROTECTED\n"), result.stdout);
+            assert.equal(result.stdout.includes("READY\n"), !launch.restricted, result.stdout);
             if (launch.restricted) {
               assert.ok(result.stdout.includes("WATCH_FAILED\n"), result.stdout);
               assert.ok(!result.stdout.includes("OBSERVED\n"), result.stdout);
@@ -310,15 +300,17 @@ async function runFilesystemCommand(
 async function runWatcher(
   launchName: string,
   cwd: string,
-  directory: string,
-  changedFile: string,
   keyFile: string,
   launcherFile: string,
   policy?: Parameters<typeof SandboxManager.wrapWithSandboxArgv>[2],
 ) {
+  // A delayed event from a previous policy must not satisfy either phase of this launch.
+  const directory = await mkdtemp(path.join(cwd, "octopus nursery-"));
+  const changedFile = path.join(directory, "nest", "egg.txt");
+  await mkdir(path.dirname(changedFile));
   const fixture = fileURLToPath(new URL("./fixtures/watch.mjs", import.meta.url));
   const command = [process.execPath, fixture, directory, keyFile, launcherFile]
-    .map((value) => `'${value.replaceAll("'", "'\\''")}'`)
+    .map(shellQuote)
     .join(" ");
   const wrapped = await SandboxManager.wrapWithSandboxArgv(
     command,

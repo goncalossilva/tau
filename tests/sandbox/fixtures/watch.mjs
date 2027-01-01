@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync, watch, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 const [, , directory, keyFile, launcherFile] = process.argv;
 const denied = (error) => error?.code === "EACCES" || error?.code === "EPERM";
@@ -24,19 +25,34 @@ assert.throws(
 console.log("PROTECTED");
 
 let watcher;
+let heartbeat;
 try {
   watcher = watch(directory, { recursive: true }, (_event, filename) => {
-    if (filename !== "nest/egg.txt") return;
-    watcher.close();
-    console.log("OBSERVED");
+    if (heartbeat) {
+      if (filename !== "pulse.txt") return;
+      clearInterval(heartbeat);
+      heartbeat = undefined;
+      console.log("READY");
+    } else if (filename === "nest/egg.txt") {
+      watcher.close();
+      console.log("OBSERVED");
+    }
   });
   watcher.once("error", failed);
-  console.log("READY");
 } catch (error) {
   failed(error);
 }
 
+if (watcher) {
+  // FSEvents can miss writes immediately after watch() returns. Wait for actual
+  // event delivery on a separate file before the parent's single nested write.
+  const pulse = () => writeFileSync(join(directory, "pulse.txt"), "ping\n");
+  heartbeat = setInterval(pulse, 50);
+  pulse();
+}
+
 function failed(error) {
+  clearInterval(heartbeat);
   watcher?.close();
   console.error(error.message);
   console.log("WATCH_FAILED");
