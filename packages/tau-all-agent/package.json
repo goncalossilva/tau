@@ -53,6 +53,7 @@
   "pi": {
     "extensions": [
       "../../extensions/answer.ts",
+      "../../extensions/beam/index.ts",
       "../../extensions/branch-term/index.ts",
       "../../extensions/btw.ts",
       "../../extensions/caffeinate/index.ts",

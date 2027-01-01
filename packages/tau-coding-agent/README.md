@@ -23,6 +23,7 @@ pi install -l npm:tau-coding-agent
 | Extension           | Command              | Description                                                                                                               |
 | ------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | `answer`            | `/answer`            | Extract and interactively answer agent questions.                                                                         |
+| `beam`              | `/beam`              | [Send a complete session](https://github.com/goncalossilva/tau#beam) directly to another Pi. Keep the command private.    |
 | `branch-term`       | `/branch`            | Open a new terminal on the current session's git branch.                                                                  |
 | `btw`               | `/btw`               | Run a one-off side request with read-only tools and no context persistence.                                               |
 | `caffeinate`        | —                    | Prevent system sleep while the agent runs.                                                                                |

@@ -2,14 +2,16 @@ import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { Socket } from "node:net";
-import { mock } from "node:test";
+import { mock, type MockTracker } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import {
-  AgentSessionRuntime,
   createAgentSessionFromServices,
+  createAgentSessionRuntime,
   InteractiveMode,
+  type CreateAgentSessionRuntimeFactory,
   type ExtensionContext,
   type ExtensionFactory,
+  type InteractiveModeOptions,
 } from "@earendil-works/pi-coding-agent";
 import type { Component, OverlayHandle, TUI } from "@earendil-works/pi-tui";
 import { deadline } from "./async.js";
@@ -20,27 +22,23 @@ const { ProcessTerminal, TuiMainScreen, TuiAltScreen }: typeof import("@earendil
   await import(requireFromPi.resolve("@earendil-works/pi-tui"));
 
 /** Substitute physical I/O only. Native layout, overlays, focus and input priority stay real. */
-export function captureTerminal(columns: number, rows: number) {
+export function captureTerminal(columns: number, rows: number, target = ProcessTerminal.prototype) {
   let input: ((data: string) => void) | undefined;
   let resize: (() => void) | undefined;
   const writes: string[] = [];
   const waiters = new Map<string, () => void>();
-  mock.getter(ProcessTerminal.prototype, "columns", () => columns);
-  mock.getter(ProcessTerminal.prototype, "rows", () => rows);
-  mock.method(
-    ProcessTerminal.prototype,
-    "start",
-    (onInput: (data: string) => void, onResize: () => void) => {
-      input = onInput;
-      resize = onResize;
-    },
-  );
-  mock.method(ProcessTerminal.prototype, "stop", () => {
+  mock.getter(target, "columns", () => columns);
+  mock.getter(target, "rows", () => rows);
+  mock.method(target, "start", (onInput: (data: string) => void, onResize: () => void) => {
+    input = onInput;
+    resize = onResize;
+  });
+  mock.method(target, "stop", () => {
     input = undefined;
     resize = undefined;
   });
-  mock.method(ProcessTerminal.prototype, "drainInput", async () => {});
-  mock.method(ProcessTerminal.prototype, "write", (data: string) => {
+  mock.method(target, "drainInput", async () => {});
+  mock.method(target, "write", (data: string) => {
     writes.push(data);
     const plain = stripVTControlCharacters(data);
     for (const [text, resolve] of waiters) if (plain.includes(text)) resolve();
@@ -55,7 +53,7 @@ export function captureTerminal(columns: number, rows: number) {
     "setTitle",
     "setProgress",
   ] as const)
-    mock.method(ProcessTerminal.prototype, method, () => {});
+    mock.method(target, method, () => {});
   return {
     writes,
     get started() {
@@ -112,8 +110,6 @@ export function clickWidgetHeader(widget: Component, heading: RegExp) {
 
 /** Capture public session context, TUI and real overlay handles without inspecting host internals. */
 export function observeInteractive() {
-  let ctx: ExtensionContext | undefined;
-  let tui: TUI | undefined;
   let overlay: OverlayHandle | undefined;
   for (const screen of [TuiMainScreen, TuiAltScreen]) {
     const showOverlay = screen.prototype.showOverlay;
@@ -126,6 +122,20 @@ export function observeInteractive() {
       },
     );
   }
+  return {
+    ...observeScreen(),
+    getOverlayBounds() {
+      const bounds = overlay?.getBounds();
+      assert.ok(bounds, "overlay must be visible and rendered");
+      return bounds;
+    },
+  };
+}
+
+/** Bind a zero-row observer to this app only, including after session replacement. */
+export function observeScreen() {
+  let ctx: ExtensionContext | undefined;
+  let tui: TUI | undefined;
   const extension: ExtensionFactory = (pi) => {
     pi.on("session_start", (_event, context) => {
       ctx = context;
@@ -142,11 +152,6 @@ export function observeInteractive() {
       assert.ok(ctx && tui, "interactive session must be initialized");
       return { ctx, tui };
     },
-    getOverlayBounds() {
-      const bounds = overlay?.getBounds();
-      assert.ok(bounds, "overlay must be visible and rendered");
-      return bounds;
-    },
   };
 }
 
@@ -155,44 +160,69 @@ export async function openInteractive(
   resources: Awaited<ReturnType<typeof createPiResources>>,
   failures: unknown[],
   modeName: "default" | "regular" = "default",
+  options: {
+    terminal?: InteractiveModeOptions["terminal"];
+    replace?: (cwd: string, agentDir: string) => Promise<typeof resources>;
+  } = {},
 ) {
-  resources.settingsManager.setTheme("dark");
-  resources.settingsManager.setQuietStartup(true);
-  resources.settingsManager.setShowTerminalProgress(false);
-  await resources.settingsManager.flush();
-  const services = { ...resources, diagnostics: [] };
-  const { session } = await createAgentSessionFromServices({
-    services,
-    sessionManager: resources.sessionManager,
-    model: fixtureModel,
-    noTools: "all",
-  });
-  const unsubscribe = session.extensionRunner.onError((error) => failures.push(error));
-  const runtime = new AgentSessionRuntime(session, services, async () => {
-    const error = new Error("Unexpected session replacement");
-    failures.push(error);
-    throw error;
-  });
+  let unsubscribe: (() => void) | undefined;
+  const create: CreateAgentSessionRuntimeFactory = async ({
+    cwd,
+    agentDir,
+    sessionManager,
+    sessionStartEvent,
+  }) => {
+    if (sessionStartEvent) {
+      if (!options.replace) {
+        const error = new Error("Unexpected session replacement");
+        failures.push(error);
+        throw error;
+      }
+      resources = await options.replace(cwd, agentDir);
+    }
+    resources.settingsManager.setTheme("dark");
+    resources.settingsManager.setQuietStartup(true);
+    resources.settingsManager.setShowTerminalProgress(false);
+    await resources.settingsManager.flush();
+    const services = { ...resources, diagnostics: [] };
+    const result = await createAgentSessionFromServices({
+      services,
+      sessionManager,
+      sessionStartEvent,
+      model: fixtureModel,
+      noTools: "all",
+    });
+    unsubscribe?.();
+    unsubscribe = result.session.extensionRunner.onError((error) => failures.push(error));
+    return { ...result, services, diagnostics: [] };
+  };
+  const runtime = await createAgentSessionRuntime(create, resources);
   const mode = new InteractiveMode(runtime, {
+    terminal: options.terminal,
     ...(modeName === "regular" ? { tuiMode: "regular" as const } : {}),
     initialThemeSetting: "dark",
   });
   const dispose = async () => {
     try {
-      await session.abort();
+      await runtime.session.abort();
     } finally {
       mode.stop();
       try {
         await runtime.dispose();
       } finally {
-        unsubscribe();
-        await resources.settingsManager.flush();
+        unsubscribe?.();
+        await runtime.services.settingsManager.flush();
       }
     }
   };
   try {
     await mode.init();
-    return { session, dispose };
+    return {
+      get session() {
+        return runtime.session;
+      },
+      dispose,
+    };
   } catch (error) {
     await dispose();
     throw error;
@@ -200,14 +230,23 @@ export async function openInteractive(
 }
 
 /** Reject all external work except Pi's exact startup executable probes. Owners may stub required HTTP. */
-export function rejectInteractiveExternalWork(failures: unknown[]) {
+export function rejectInteractiveExternalWork(
+  failures: unknown[],
+  allow: {
+    network?: (tracker: MockTracker, reject: (operation: string) => never) => void;
+    spawn?: (
+      ...args: Parameters<typeof childProcess.spawn>
+    ) => ReturnType<typeof childProcess.spawn> | undefined;
+  } = {},
+) {
   const reject = (...args: unknown[]): never => {
     const error = new Error(`Unexpected external work: ${String(args[0])}`);
     failures.push(error);
     throw error;
   };
   mock.method(globalThis, "fetch", reject);
-  mock.method(Socket.prototype, "connect", reject);
+  if (allow.network) allow.network(mock, reject);
+  else mock.method(Socket.prototype, "connect", reject);
   mock.method(childProcess, "spawnSync", (command: string, args: string[], options: unknown) => {
     if (
       (command === "fd" || command === "rg") &&
@@ -224,7 +263,12 @@ export function rejectInteractiveExternalWork(failures: unknown[]) {
       };
     return reject(command, args);
   });
-  for (const method of ["spawn", "exec", "execSync", "execFile", "execFileSync", "fork"] as const)
+  mock.method(
+    childProcess,
+    "spawn",
+    (...args: Parameters<typeof childProcess.spawn>) => allow.spawn?.(...args) ?? reject(args[0]),
+  );
+  for (const method of ["exec", "execSync", "execFile", "execFileSync", "fork"] as const)
     mock.method(childProcess, method, reject);
   syncBuiltinESMExports();
 }

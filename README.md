@@ -36,6 +36,7 @@ Check out [goncalossilva/.agents](https://github.com/goncalossilva/.agents) for 
 | Extension                                     | Command              | Coding | All | Description                                                                                                               |
 | --------------------------------------------- | -------------------- | :----: | :-: | ------------------------------------------------------------------------------------------------------------------------- |
 | `answer`                                      | `/answer`            |   ✓    |  ✓  | Extract and interactively answer agent questions.                                                                         |
+| [`beam`](#beam)                               | `/beam`              |   ✓    |  ✓  | Send a complete session directly to another Pi instance.                                                                  |
 | `branch-term`                                 | `/branch`            |   ✓    |  ✓  | Fork the selected Pi conversation for a separate terminal or tmux pane.                                                   |
 | `btw`                                         | `/btw`               |   ✓    |  ✓  | Run a one-off side request with read-only tools and no context persistence.                                               |
 | `caffeinate`                                  | —                    |   ✓    |  ✓  | Prevent system sleep while the agent runs.                                                                                |
@@ -67,6 +68,18 @@ Open `/loop` to choose a preset. While a loop is active, choose **Stop looping**
 While Review or Subagent work is active, **Esc** retains its separate **“Cancel all ongoing work?”** prompt. **Enter** confirms cancellation. **Esc** again or **No** keeps the work running. One confirmation covers both extensions and the parent agent. Session cleanup remains unconditional. To stop only the loop in that case, use the `/loop` menu.
 
 After confirmed cancellation, Review retains queued text and images for your next message instead of restarting the agent automatically.
+
+### Beam
+
+Run `/beam` in the sending Pi. It displays a single-use command and copies it to your clipboard when available. In the directory where you want to continue, check that `/beam` appears in the other Pi’s command list before pasting. Otherwise Pi may send the command to your model provider. You have two minutes to connect, then up to five minutes to transfer. Press Esc on either end to cancel.
+
+The receiver opens a new session with the entire history, including alternate branches and the current position. If Pi is busy when the transfer finishes, open the saved copy with `/resume`. The original session stays intact. Beam does not sync working files or rewrite paths in the conversation.
+
+Beam rejects histories over 256 MiB uncompressed or entries over 16 MiB. It also rejects terminal escape sequences other than text styling, so a received message can’t issue terminal commands.
+
+Beam tries the sender’s IPv4 and IPv6 addresses in parallel. The connection is encrypted and direct, with no relay or persistent pairing. The receiver must be able to reach the sender’s temporary TCP port. If routing, NAT, or a firewall blocks it, try a shared network or VPN.
+
+**Keep the command private.** Anyone with it can claim the session, including tool output and extension state. Only paste commands from a sender you trust.
 
 ### Compaction
 
