@@ -66,6 +66,7 @@
       "../../extensions/memory.ts",
       "../../extensions/notify.ts",
       "../../extensions/fast.ts",
+      "../../extensions/openai-daybreak.ts",
       "../../extensions/openai-verbosity.ts",
       "../../extensions/review/index.ts",
       "../../extensions/sandbox/index.ts",

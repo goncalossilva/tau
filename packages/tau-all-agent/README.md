@@ -36,6 +36,7 @@ pi install -l npm:tau-all-agent
 | `memory`            | `/memory`            | Opt-in project-local memory for learning and continuity across sessions.                                                  |
 | `notify`            | —                    | Terminal notification when the agent is waiting for input.                                                                |
 | `fast`              | `/fast`              | Toggle fast processing for compatible models.                                                                             |
+| `openai-daybreak`   | `/daybreak`          | Choose an [OpenAI Daybreak program](https://github.com/goncalossilva/tau#daybreak) for the current model.                 |
 | `openai-verbosity`  | `/verbosity`         | Set verbosity for supported GPT models.                                                                                   |
 | `review`            | `/review`, `/triage` | Multi-focus review and PR feedback triage for PRs, branches, commits, and local changes, with integrated follow-up fixes. |
 | `sandbox`           | `/sandbox`           | OS-level sandboxing for bash commands with runtime overrides.                                                             |

@@ -114,6 +114,7 @@ export function preferenceChild(options: Options) {
 
 /** Run the real extension in a native Pi session. Filesystem wrappers only observe or pause real operations. */
 async function runChild(options: Options) {
+  const extensionName = path.parse(fileURLToPath(options.extension)).name;
   const send = (message: Message) => process.send!(message);
   const failures: unknown[] = [];
   const rejectExternalWork = () => {
@@ -145,10 +146,7 @@ async function runChild(options: Options) {
     Reflect.apply(mkdir, fs, [
       ...args,
       (error: NodeJS.ErrnoException | null, ...values: unknown[]) => {
-        if (
-          error?.code === "EEXIST" &&
-          target.endsWith(`${options.command === "fast" ? "fast" : "openai-verbosity"}.json.lock`)
-        ) {
+        if (error?.code === "EEXIST" && target.endsWith(`${extensionName}.json.lock`)) {
           send({ event: "contended", id: commandId });
         }
         callback(error, ...values);
@@ -182,7 +180,6 @@ async function runChild(options: Options) {
     (pi) => {
       pi.registerProvider(options.model.provider, {
         baseUrl: options.model.baseUrl,
-        apiKey: "fixture-only",
         models: [options.model],
       });
     },
@@ -244,10 +241,11 @@ async function runChild(options: Options) {
           const payload = await session.extensionRunner.emitBeforeProviderRequest({
             service_tier: "flex",
             verbosity: "medium",
+            model: options.model.id,
             text: { verbosity: "medium", note: "café 🐙" },
           });
           if (failures.length) throw new AggregateError(failures, "Child boundary failures");
-          const value = statuses.get(options.command === "fast" ? "fast" : "openai-verbosity");
+          const value = statuses.get(extensionName);
           send({
             event: "done",
             id: message.id,

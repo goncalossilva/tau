@@ -49,6 +49,7 @@ Check out [goncalossilva/.agents](https://github.com/goncalossilva/.agents) for 
 | `memory`                                      | `/memory`            |   ✓    |  ✓  | Opt-in project-local memory for learning and continuity across sessions.                                                  |
 | `notify`                                      | —                    |   ✓    |  ✓  | Terminal notification when the agent is waiting for input.                                                                |
 | `fast`                                        | `/fast`              |   ✓    |  ✓  | Toggle fast processing for compatible models.                                                                             |
+| [`openai-daybreak`](#daybreak)                | `/daybreak`          |   ✓    |  ✓  | Select the OpenAI Daybreak access program for the current model.                                                          |
 | `openai-verbosity`                            | `/verbosity`         |   ✓    |  ✓  | Set verbosity for supported GPT models.                                                                                   |
 | [`review`](extensions/review/README.md)       | `/review`, `/triage` |   ✓    |  ✓  | Multi-focus review and PR feedback triage for PRs, branches, commits, and local changes, with integrated follow-up fixes. |
 | [`sandbox`](extensions/sandbox/README.md)     | `/sandbox`           |   ✓    |  ✓  | OS-level sandboxing with runtime overrides and opt-in classifier approval.                                                |
@@ -86,6 +87,16 @@ All fields are optional:
 - `transport`: `auto`, `sse`, `websocket`, or `websocket-cached` for providers that support it. Use just `{ "transport": "sse" }` to avoid WebSockets for Codex summaries without changing normal requests.
 
 Tau reads the file on each `/compact` or automatic compaction. A missing file or `{}` leaves Pi's defaults unchanged. Invalid settings or a failed summary trigger a warning and fall back to Pi's default compaction without the overrides.
+
+### Daybreak
+
+Run `/daybreak` to choose a program, or use `/daybreak blue`, `/daybreak red`, or `/daybreak standard`. Tau saves the preference for the current provider and model in `openai-daybreak.json` in your Pi agent directory. It applies only to direct OpenAI and Codex Responses requests.
+
+The picker shows the programs OpenAI lists for your account and model. Direct commands warn without changing your preference if the program is unavailable. If OpenAI doesn’t report availability or the lookup fails, Tau marks it as unknown and lets you choose. OpenAI still checks each request.
+
+Tau fetches the catalog on demand and caches it for the session, separately for each account or project. Codex and OpenAI project keys use [OpenAI’s Codex catalog](https://help.openai.com/en/articles/20001607-using-daybreak-in-codex-cli) at `chatgpt.com`. Sign in with ChatGPT through `openai` uses `api.openai.com`.
+
+`standard` explicitly requests standard safeguards. `/daybreak auto` resets the preference without checking the catalog and leaves requests unchanged, including any selection made elsewhere.
 
 ## Skills
 
