@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog 2.0.0](https://keepachangelog.com/en/2.
 
 ## [Unreleased]
 
+### Fixed
+
+- Telegram now sends the “compacting” notification when Tau starts summarizing a session, not after it finishes.
+
 ## [0.7.0] - 2027-01-01
 
 ### Added

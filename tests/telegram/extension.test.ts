@@ -24,6 +24,7 @@ import { assistantMessage, createPiResources, fixtureModel, isolatePiHome } from
 import { scriptedProvider } from "../helpers/provider.js";
 import { deadline } from "../helpers/async.js";
 import { Type } from "typebox";
+import compaction from "../../extensions/compaction.js";
 import { formatTelegramAssistantResultFromMessages } from "../../extensions/telegram/assistant-result.mjs";
 import type {} from "./fixtures/reconnect-daemon.js";
 
@@ -421,6 +422,52 @@ describe("Telegram extension launch and opt-out", { concurrency: false }, () => 
         [["read"], ["telegram_send_file", "write"], ["read", "telegram_send_file"], ["write"]],
         "each provider sees the reconciled branch tools; commands and navigation add no turns",
       );
+    });
+  }
+
+  for (const owner of ["Tau", "Pi"] as const) {
+    test(`reports compaction once before ${owner} starts summarizing, including after cancellation`, async () => {
+      const agentDir = getAgentDir();
+      const cwd = path.join(agentDir, "otter-workshop");
+      await mkdir(cwd, { recursive: true });
+      const events: string[] = [];
+      substituteDaemonTransport(agentDir, failures, {
+        onMeta: ({ compacting }) => events.push(compacting ? "compacting" : "ready"),
+      });
+      if (owner === "Tau") {
+        await writeFile(
+          path.join(agentDir, "compaction.json"),
+          JSON.stringify({ transport: "sse" }),
+        );
+      }
+      let cancel = true;
+      resources = await createPiResources(cwd, agentDir, [
+        ...(owner === "Tau" ? [compaction] : []),
+        telegram,
+        scriptedProvider(fixtureModel, ({ transport }) => {
+          events.push(transport === "sse" ? "Tau summary" : "Pi summary");
+          if (cancel) session!.abortCompaction();
+          return assistantMessage("The otter packed the raft.");
+        }),
+      ]);
+      resources.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1 } });
+      const history = resources.sessionManager;
+      history.appendMessage({ role: "user", content: "Pack the raft.", timestamp: 0 });
+      history.appendMessage({ role: "user", content: "Check the tide.", timestamp: 1 });
+      ({ session } = await createAgentSession({ ...resources, model: fixtureModel, tools: [] }));
+      await session.bindExtensions({ mode: "print", onError: (error) => failures.push(error) });
+      await session.prompt("/telegram pair");
+      mock.timers.reset();
+      mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+
+      await assert.rejects(session.compact(), /cancelled|aborted/i);
+      assert.deepEqual(events, ["ready", "compacting", `${owner} summary`, "ready"]);
+
+      events.length = 0;
+      cancel = false;
+      await session.compact();
+      mock.timers.tick(500);
+      assert.deepEqual(events, ["compacting", `${owner} summary`, "ready"]);
     });
   }
 
@@ -1031,7 +1078,11 @@ function completion() {
 function substituteDaemonTransport(
   agentDir: string,
   failures: unknown[],
-  options: { available?: () => boolean; onMeta?: () => void; onInjectResult?: () => void } = {},
+  options: {
+    available?: () => boolean;
+    onMeta?: (message: { compacting: boolean }) => void;
+    onInjectResult?: () => void;
+  } = {},
 ) {
   let persistent: net.Socket | undefined;
   const results: { type: string; text: string; tone: string }[] = [];
@@ -1069,7 +1120,7 @@ function substituteDaemonTransport(
           send({ type: "pin", code: "OTTER8", expiresAt: Date.now() + 60_000 });
           break;
         case "meta":
-          options.onMeta?.();
+          options.onMeta?.(message);
           break;
         case "assistant_result":
           results.push(message);

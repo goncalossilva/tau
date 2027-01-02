@@ -484,17 +484,15 @@ export default function (pi: ExtensionAPI) {
     state.compactionReleaseTimer = null;
   }
 
-  function applyCompactingState(compacting: boolean, ctx?: ExtensionContext | null) {
+  function applyCompactingState(compacting: boolean, ctx: ExtensionContext) {
     clearCompactionReleaseTimer();
+    if (state.compacting === compacting) return;
     state.compacting = compacting;
 
-    const currentCtx = ctx ?? state.lastCtx;
-    if (currentCtx) {
-      if (isSocketConnected()) {
-        updateMeta(currentCtx);
-      } else {
-        void tryAutoConnect();
-      }
+    if (isSocketConnected()) {
+      updateMeta(ctx);
+    } else {
+      void tryAutoConnect();
     }
 
     if (!compacting) {
@@ -1159,13 +1157,16 @@ export default function (pi: ExtensionAPI) {
     void flushPendingInjectedTexts();
   });
 
-  pi.on("session_before_compact", async (event, ctx) => {
-    applyCompactingState(true, ctx);
-    event.signal.addEventListener(
-      "abort",
-      () => applyCompactingState(false, state.lastCtx ?? ctx),
-      { once: true },
-    );
+  // Pi awaits hooks in load order. Compaction and Loop emit this before they
+  // generate a summary, which can finish before our own hook runs.
+  pi.events.on("tau:compaction", (data) => {
+    const ctx = state.lastCtx;
+    const request = data as { session?: unknown };
+    if (ctx && request?.session === ctx.sessionManager) applyCompactingState(true, ctx);
+  });
+
+  pi.on("session_before_compact", (event, ctx) => {
+    if (!event.signal.aborted) applyCompactingState(true, ctx);
   });
 
   pi.on("session_compact", async (event, ctx) => {
